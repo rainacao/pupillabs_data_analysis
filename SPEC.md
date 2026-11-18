@@ -154,7 +154,13 @@ area/trends 0.28, area/value 0.29, stackarea/trends 0.33.
 - the world camera with gaze overlaid;
 - the tablet screen recording;
 - a status strip: time from chart onset, current slide, pen up/down, and right/left/mean pupil % change;
-- the dilation trace with a moving cursor.
+- the dilation trace with a moving cursor;
+- the multiple-choice answer (from `answer_select`): a dashed purple line on the trace and, in the status strip,
+  `OPTION CHOSEN: <option> (correct/wrong)` for 1 s after the click, then the time and option in grey.
+
+Value-task videos (line `value`, stackarea `value-absolute`) exist for p1–p4. They were rendered on 2026-11-18 with the
+answer marker; p3's use pupil 0.6 / gaze 0.4. On p3 line/value and p4 stackarea/value, the screen recording shows the
+chosen radio button just after the marker. p1's two were re-rendered after its timeline rebuild (world lag 102 ms).
 
 Alignment:
 - The screen recording is delayed by the measured world-camera lag (98 ms on p1), so both video panels

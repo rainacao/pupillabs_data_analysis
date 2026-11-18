@@ -17,14 +17,16 @@ Layout:
 - Top right: the tablet screen recording, with gaze mapped onto it through the bezel AprilTags
   (`<pid>_gaze_screen.csv` from `scripts/screen_mapping.py`; drawn for the default recorded, corrected gaze).
   Each output frame shows the gaze samples of the world frame shown on the left.
-- Middle strip: time from chart onset, current slide, pen up/down (annotation strokes), and each
-  eye's % change from its fixation-cross baseline plus their mean.
+- Middle strip: time from chart onset, current slide, pen up/down (annotation strokes), the
+  multiple-choice option once chosen (highlighted for 1 s after the click), and each eye's % change
+  from its fixation-cross baseline plus their mean.
 - Bottom: the same pupil trace as `<pid>_pupil_dilation.png` (2D diameter, 50 ms bins, mean of
-  eyes smoothed 250 ms), with stroke bands and a moving cursor.
+  eyes smoothed 250 ms), with stroke bands, a dashed purple line where an option was chosen, and a
+  moving cursor.
 
 Sync: everything is placed on Pupil time.
 - World frames, gaze and pupil data are already in Pupil time.
-- Stroke and slide times come from `<pid>_event_timeline.csv`.
+- Stroke, answer-selection and slide times come from `<pid>_event_timeline.csv`.
 - The screen recording is placed using the offset in `<pid>_sync_check.csv`, then delayed by the
   measured world-camera lag (`world_video` offset, ~98 ms on p1). This makes both video panels
   change slides on the same frame. The pupil trace and stroke indicator are not shifted, so they
@@ -145,7 +147,12 @@ def pupil_series(pupil: pd.DataFrame, row: pd.Series) -> pd.DataFrame:
     return pd.concat(parts)
 
 
-def plot_panel(series, strokes, row, t_range, width):
+def correctness(is_correct) -> str:
+    """'correct' / 'wrong' / '' from a timeline is_correct value (bool, or 'True'/'False' read from CSV)."""
+    return {"True": "correct", "False": "wrong"}.get(str(is_correct), "")
+
+
+def plot_panel(series, strokes, picks, row, t_range, width):
     """Static pupil plot as a BGR image, plus a function mapping s-from-onset to pixel x."""
     dpi = 100
     fig, ax = plt.subplots(figsize=(width / dpi, PLOT_H / dpi), dpi=dpi)
@@ -158,6 +165,12 @@ def plot_panel(series, strokes, row, t_range, width):
     ax.axhline(0, color="grey", lw=0.5)
     ax.hlines(row.mean_change_pct, 0, row.task_duration_s, color="C3", label="task mean")
     ax.plot(row.peak_time_s, row.peak_dilation_pct, "v", color="C3", label="peak")
+    for n, p in enumerate(picks.itertuples()):
+        x = p.start_pupil_s - row.task_start
+        ax.axvline(x, color="C4", lw=1.3, ls="--", label="option chosen" if n == 0 else None)
+        label = f"{p.answer} ({correctness(p.is_correct)})".replace("$", r"\$")
+        ax.text(x, 0.97, label, transform=ax.get_xaxis_transform(), rotation=90, ha="right", va="top",
+                fontsize=8, color="C4")  # fmt: skip
     ax.set_xlim(*t_range)
     ax.set_xlabel("s from chart onset (negative = fixation cross)")
     ax.set_ylabel("% change from baseline")
@@ -280,6 +293,10 @@ def main() -> None:
         (timeline.event == "annotation_stroke") & (timeline.block == args.block) & (timeline.task == args.task)
     ]
 
+    picks = timeline[
+        (timeline.event == "answer_select") & (timeline.block == args.block) & (timeline.task == args.task)
+    ]
+
     t_start, t_end = row.baseline_start - args.pad, row.task_end + args.pad
     T = np.arange(t_start, t_end, 1 / FPS)  # output frame times, Pupil s
     rel = T - row.task_start
@@ -327,7 +344,7 @@ def main() -> None:
     width = 1280 + screen_w
     pupil = load_pupil_diameter(rec, min_confidence=args.min_confidence, measure="2d")
     series = pupil_series(pupil, row)
-    plot_img, to_x, (y_top, y_bot) = plot_panel(series, strokes, row, (rel[0], rel[-1]), width)
+    plot_img, to_x, (y_top, y_bot) = plot_panel(series, strokes, picks, row, (rel[0], rel[-1]), width)
     plot_img = cv2.resize(plot_img, (width, PLOT_H))
 
     out_dir = pdir / "videos"
@@ -367,6 +384,14 @@ def main() -> None:
                 put(frame, f"PEN DOWN - stroke {int(active.stroke_n.iloc[0])}", (1172, y0 + 42), 0.9, (0, 0, 220))
             else:
                 put(frame, f"pen up ({len(strokes)} stroke(s) in this task)", (1150, y0 + 42), 0.7, (120, 120, 120))
+            chosen = picks[picks.start_pupil_s <= t]
+            if len(chosen):
+                c = chosen.iloc[-1]
+                fresh = t - c.start_pupil_s < 1.0
+                txt = f"OPTION CHOSEN: {c.answer} ({correctness(c.is_correct)})" if fresh else \
+                    f"chosen at {c.start_pupil_s - row.task_start:+.2f} s: {c.answer} ({correctness(c.is_correct)})"
+                put(frame, txt, (1640, y0 + 42), 0.8 if fresh else 0.7, (189, 103, 148) if fresh else (120, 120, 120),
+                    2)  # fmt: skip
             k = np.searchsorted(series_t, r) - 1
             vals = series.iloc[k] if 0 <= k < len(series) and abs(series_t[k] - r) <= BIN_S else None
             x = 16
@@ -424,7 +449,7 @@ def main() -> None:
             "not_shifted": [
                 "world frames, gaze and pupil samples: native Pupil timestamps",
                 (
-                    "pupil trace, stroke bands and PEN DOWN indicator: event-timeline times (reVISit clock "
+                    "pupil trace, stroke bands, PEN DOWN indicator and option-chosen marker: event-timeline times (reVISit clock "
                     "converted to Pupil time), not delayed by the world-camera lag, so they match the "
                     "dilation plots and CSV"
                 ),
