@@ -58,6 +58,8 @@ def task_windows(timeline: pd.DataFrame) -> pd.DataFrame:
 
     Tasks in DROP_TASKS are skipped and TASK_ALIASES renames tasks; `source_task` keeps the
     study's own name. `order` is the chart's position among all charts shown, dropped ones included.
+    `answer_time_s` is when the submitted option was chosen (its last selection), s from chart onset;
+    `n_selections` > 1 means the participant changed their choice.
     """
     cross = timeline[timeline.event == "fixation_cross"].set_index(["block", "task"])
     graph = timeline[timeline.event == "graph"]
@@ -67,6 +69,8 @@ def task_windows(timeline: pd.DataFrame) -> pd.DataFrame:
         if key in DROP_TASKS:
             continue
         c = cross.loc[key]
+        picks = timeline[(timeline.event == "answer_select") & (timeline.block == g["block"])
+                         & (timeline.task == g["task"])].start_pupil_s  # fmt: skip
         rows.append(
             {
                 "order": order,
@@ -80,6 +84,8 @@ def task_windows(timeline: pd.DataFrame) -> pd.DataFrame:
                 "task_start": g["start_pupil_s"],
                 "task_end": g["end_pupil_s"],
                 "task_duration_s": g["end_pupil_s"] - g["start_pupil_s"],
+                "answer_time_s": picks.max() - g["start_pupil_s"] if len(picks) else float("nan"),
+                "n_selections": len(picks),
                 "n_strokes": int(((timeline.event == "annotation_stroke") & (timeline.task == g["task"])
                                   & (timeline.block == g["block"])).sum()),
             }
@@ -98,8 +104,9 @@ def plot(pupil: pd.DataFrame, result: pd.DataFrame, timeline: pd.DataFrame, filt
     """Grid of rows = chart type (BLOCK_ORDER), columns = task (same task in every row).
 
     Each cell: each eye's % change from its baseline over fixation cross + task, the mean of the
-    eyes, the task mean and peak, and the annotation strokes (pen down -> pen up) as shaded bands
-    (hatched if the stroke was later erased). Cells for a task that chart type didn't have are left empty.
+    eyes, the task mean and peak, the annotation strokes (pen down -> pen up) as shaded bands
+    (hatched if the stroke was later erased), and a dashed line each time a multiple-choice option was
+    chosen, labelled with the option (✓/✗ = correct or not). The cell ends at submit. Cells for a task that chart type didn't have are left empty.
     """
     present = list(result.task.unique())
     tasks = [t for t in TASK_ORDER if t in present] + [t for t in present if t not in TASK_ORDER]
@@ -153,6 +160,17 @@ def plot(pupil: pd.DataFrame, result: pd.DataFrame, timeline: pd.DataFrame, filt
                 lw=0,
                 label="annotation stroke" if kept else "erased stroke",
             )
+        picks = timeline[
+            (timeline.event == "answer_select")
+            & (timeline.block == r["block"])
+            & (timeline.task == r["source_task"])
+        ]
+        for s in picks.to_dict("records"):
+            x = s["start_pupil_s"] - r["task_start"]
+            ax.axvline(x, color="C4", lw=1.1, ls="--", label="option chosen")
+            mark = {"True": " ✓", "False": " ✗"}.get(str(s["is_correct"]), "")  # bool or CSV string; NaN -> ""
+            ax.text(x, 0.97, f"{s["answer"]}{mark}".replace("$", r"\$"), transform=ax.get_xaxis_transform(), rotation=90,
+                    ha="right", va="top", fontsize=6.5, color="C4")  # fmt: skip
         ax.axhline(0, color="grey", lw=0.5)
         ax.hlines(r["mean_change_pct"], 0, r["task_duration_s"], color="C3", label="task mean")
         ax.plot(r["peak_time_s"], r["peak_dilation_pct"], "v", color="C3", label="peak")
@@ -211,7 +229,7 @@ def main() -> None:
     plot(px, result, timeline, note).savefig(pdir / f"{pid}_pupil_dilation{suffix}.png", dpi=110)
 
     cols = ["block", "task", "baseline_eye0_px", "baseline_eye1_px", "mean_change_px", "mean_change_pct",
-            "peak_dilation_px", "peak_dilation_pct", "peak_time_s", "task_coverage", "mm3d_mean_change_pct"]  # fmt: skip
+            "peak_dilation_px", "peak_dilation_pct", "peak_time_s", "answer_time_s", "task_coverage", "mm3d_mean_change_pct"]  # fmt: skip
     with pd.option_context("display.float_format", "{:.3f}".format, "display.width", 200):
         print(result[cols].to_string(index=False))
     print(f"wrote {out}")

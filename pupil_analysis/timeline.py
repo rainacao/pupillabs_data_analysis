@@ -36,11 +36,32 @@ def load_answers(study_json: str | Path) -> list[dict]:
     return sorted(json.loads(Path(study_json).read_text())["answers"].values(), key=lambda a: a["startTime"])
 
 
+def answer_selections(a: dict) -> list[tuple[int, object]]:
+    """(unix ms, value) for each time the multiple-choice answer was set on a chart slide, in order.
+
+    Read from reVISit's provenance graph: every form change is a node with a `createdOn` time and a
+    JSON patch, and choosing an option patches `/form/answer`. On p3 these nodes fall between the
+    click's mousedown (-70..+57 ms) and mouseup (~+90 ms) in `windowEvents`.
+    """
+    picks = []
+    for area in (a.get("provenanceGraph") or {}).values():
+        for node in (area or {}).get("nodes", {}).values():
+            state = node.get("state") or {}
+            if state.get("type") != "patch":
+                continue
+            for op in state.get("val", []):
+                if op.get("path") == "/form/answer" and op.get("op") in ("add", "replace") and op.get("value") != "":
+                    picks.append((node["createdOn"], op["value"]))
+    return sorted(picks, key=lambda p: p[0])
+
+
 def study_events(answers: list[dict]) -> pd.DataFrame:
     """One row per study event, times in unix ms.
 
     Events: `fixation_cross` (cross shown -> hidden), `graph` (chart slide shown -> answer
-    submitted), `annotation_stroke` (pen down -> pen up; `kept` False if later erased),
+    submitted), `answer_select` (an option was chosen; instantaneous, start = end; `answer` is the
+    option, `select_n` counts choices within the chart, so a change of mind gives several rows),
+    `annotation_stroke` (pen down -> pen up; `kept` False if later erased),
     `validation` (the validation-break slide, start -> end), `tlx` (the NASA-TLX slide after a chart,
     start -> submit; the six 0-100 ratings as `tlx_<scale>` columns; only in studies that ask it).
     `block` is the chart type of the block the event belongs to (stackarea/area/line); a validation
@@ -78,6 +99,19 @@ def study_events(answers: list[dict]) -> pd.DataFrame:
                     "is_correct": None if correct is None else str(given) == str(correct),
                 }
             )
+            for n, (t, value) in enumerate(answer_selections(a), 1):
+                rows.append(
+                    base
+                    | {
+                        "event": "answer_select",
+                        "select_n": n,
+                        "start_ms": t,
+                        "end_ms": t,
+                        "answer": value,
+                        "correct_answer": correct,
+                        "is_correct": None if correct is None else str(value) == str(correct),
+                    }
+                )
             drawing = answer.get("drawing") or {}
             live = {e["id"] for e in drawing.get("elements", []) if not e.get("isDeleted")}
             strokes = sorted((drawing.get("markTimes") or {}).items(), key=lambda kv: kv[1]["start"])
@@ -240,12 +274,13 @@ def build_timeline(study_json: str | Path, rec_dir: str | Path, screen_offset_s:
     ev["in_recording"] = (ev.start_pupil_s >= world_ts[0]) & (ev.end_pupil_s <= world_ts[-1])
     ev = ev.sort_values(["start_pupil_s", "end_pupil_s"]).reset_index(drop=True)
     cols = [
-        "block_index", "block", "task", "event", "stroke_n", "stroke_id", "kept", "answer", "correct_answer",
+        "block_index", "block", "task", "event", "select_n", "stroke_n", "stroke_id", "kept", "answer", "correct_answer",
         "is_correct", "start_ms", "end_ms", "start_pupil_s", "end_pupil_s", "duration_s", "start_world_s",
         "end_world_s", "start_world_frame", "end_world_frame", "start_screen_s", "end_screen_s", "in_recording",
         "component", "source", *TLX_COLUMNS,
     ]  # fmt: skip
     ev = ev[[c for c in cols if c in ev.columns]].astype({"block_index": "Int64"})
-    if "stroke_n" in ev:
-        ev["stroke_n"] = ev.stroke_n.astype("Int64")
+    for c in ("stroke_n", "select_n"):
+        if c in ev:
+            ev[c] = ev[c].astype("Int64")
     return ev.rename(columns={"start_ms": "start_unix_ms", "end_ms": "end_unix_ms"})

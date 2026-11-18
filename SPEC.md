@@ -32,7 +32,7 @@ World-video threshold:
 - It is the midpoint of the median fixation-slide level (1.5–0.5 s before chart onsets) and chart-slide level
   (0.5–1.5 s after).
   - p1: 0.094 / 0.128 → 0.111. The old fixed value was 0.11. Refitting p1 with the measured threshold moves the
-    lag from 97.7 to 102.4 ms, still 30/30 matched. p1's outputs were made with the fixed 0.11 and have not been rerun.
+    lag from 97.7 to 102.4 ms, still 30/30 matched. p1's timeline was rebuilt with the measured threshold on 2026-11-18 (102 ms lag, max residual 43 ms). Its videos were not rerun.
   - p2: 0.002 / 0.043 → 0.022. The fixed 0.11 found no edges at all.
 - The screen-recording threshold stays at 0.2: fixation slides are ~0 and charts ≥ 0.38.
 
@@ -61,6 +61,12 @@ Event times are **not** shifted by the 98 ms lag. They are the times reVISit iss
 Built by `uv run python scripts/event_timeline.py recordings/<pid>`. There is one row per event:
 - `fixation_cross`: cross shown → hidden.
 - `graph`: chart shown → answer submitted. Includes `answer`, `correct_answer` and `is_correct`.
+- `answer_select`: a multiple-choice option was chosen (instantaneous, start = end). It has `answer` (the option),
+  `correct_answer`, `is_correct` and `select_n`. A change of mind gives several rows; the last one is the submitted answer.
+  - Source: the trial's reVISit `provenanceGraph`. Every form change is a node with a `createdOn` time and a JSON
+    patch, and choosing an option patches `/form/answer`.
+  - On p3, these times fall between the click's `mousedown` (−70 to +57 ms) and `mouseup` (about +90 ms) in `windowEvents`.
+  - p1–p4: every chart has exactly one selection (no changes of mind), made 0.5–20 s before submit.
 - `annotation_stroke`: pen down → pen up. `kept` is False if the stroke was later erased.
 - `validation`: the reVISit break slide.
 - `validation_markers`: Pupil Capture's marker sequence within the break slide (from `notify.pldata`).
@@ -98,6 +104,9 @@ Task selection, set in `TASK_ALIASES` and `DROP_TASKS` so that tasks line up acr
   % change is the mean of the per-eye % changes.
 - **Peak dilation:** the maximum of the eye-averaged % change, computed on 50 ms median bins and
   smoothed with a 250 ms rolling mean. `peak_time_s` is measured from chart onset.
+- **Answer time:** `answer_time_s` is when the submitted option was chosen, in s from chart onset.
+  `n_selections` counts the choices. The plot draws a dashed purple line at each choice, labelled with the
+  option and ✓/✗ for correct or incorrect. The cell ends at submit.
 
 Measure: the **2D** diameter (pupil-ellipse major axis, eye-camera px) is primary. pye3d's 3D diameter
 (mm) is kept as `mm3d_*` columns for reference.
