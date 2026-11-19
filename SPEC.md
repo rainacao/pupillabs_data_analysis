@@ -147,6 +147,20 @@ p2's data loss is mostly **eye0 (right eye) tracking**, not blinks:
 In p2's eye-mean trace, eye1 alone stands in for long stretches. Worst eye0 chart-bin coverage:
 area/trends 0.28, area/value 0.29, stackarea/trends 0.33.
 
+## Final chart state (`scripts/final_charts.py`)
+
+`uv run python scripts/final_charts.py recordings/p1 recordings/p2 recordings/p3 recordings/p4` writes `<pid>_final_charts.png`.
+It shows each chart as it was on screen when submitted, with whatever the participant drew on it.
+- The grid matches `<pid>_pupil_dilation.png`: rows line/area/stackarea, columns value/comparisons/trends/extremum/range.
+  It imports `task_windows`, `TASK_ORDER` and `BLOCK_ORDER` from `task_pupil_dilation.py`, so the same task selection and aliases apply.
+- Each cell is the screen-recording frame 0.2 s before submit (`end_screen_s` − `--before`).
+  - The worst screen-sync residual is 65 ms, so the frame stays inside the chart slide. On p1 area/value, the frame 0.1 s after submit is already the cross.
+  - Checks: the frame is a chart slide (white fraction ≥ 0.2) and no stroke ends after it. There are no warnings on p1–p4.
+- Cells are cropped to the chart panel (the largest white region, union over the participant's frames) plus an 8% margin.
+  The question is cropped out; the label gives the chosen option ✓/✗ and the stroke count (erased in brackets).
+  - On p2 line/trends, one stroke runs past the right margin.
+- Uncropped full-resolution frames: `<pid>_final_charts/<block>-<task>.png`.
+
 ## Synced task video (`scripts/sync_video.py`)
 
 `uv run python scripts/sync_video.py recordings/<pid> <block> <task>` writes
