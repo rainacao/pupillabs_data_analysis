@@ -170,7 +170,14 @@ It shows each chart as it was on screen when submitted, with whatever the partic
 - a status strip: time from chart onset, current slide, pen up/down, and right/left/mean pupil % change;
 - the dilation trace with a moving cursor;
 - the multiple-choice answer (from `answer_select`): a dashed purple line on the trace and, in the status strip,
-  `OPTION CHOSEN: <option> (correct/wrong)` for 1 s after the click, then the time and option in grey.
+  `OPTION CHOSEN: <option> (correct/wrong)` for 1 s after the click, then the time and option in grey;
+- AOIs, when `<pid>_aois.csv` exists and the screen panel has gaze (p1 only):
+  - the boxes are outlined on the screen panel while it shows the chart, and the gazed AOI is filled;
+  - `gaze AOI: <name>` appears in the status strip;
+  - a colour band of the gazed AOI per 50 ms bin runs under the trace, sharing its x axis and cursor.
+  - The colours come from the dataviz reference categorical palette, with violet left out because purple marks
+    the chosen option.
+  - The gazed AOI uses gaze time. The boxes follow the delayed screen panel.
 
 Value-task videos (line `value`, stackarea `value-absolute`) exist for p1–p4. They were rendered on 2026-11-18 with the
 answer marker; p3's use pupil 0.6 / gaze 0.4. On p3 line/value and p4 stackarea/value, the screen recording shows the
@@ -287,6 +294,57 @@ frame shown on the left. It now crops the screen recording to exactly 1668 rows.
 which cut the bottom 18 rows of the content.
 
 Not yet done: annotation strokes (canvas coordinates) mapped into screen px, so that gaze and strokes can be compared.
+
+## Areas of interest (`scripts/aoi_dwell.py`, `pupil_analysis/aoi.py`)
+
+`uv run python scripts/aoi_dwell.py recordings/<pid>` measures AOIs on every chart slide and, where screen-mapped
+gaze exists, the dwell in each one. Run it before `sync_video.py`, which reads its `<pid>_aois.csv`.
+
+AOIs, in screen-recording content px, measured on each task's own frame (the panel moves and resizes between charts):
+- Left column: `question`, `option_1` … `option_N` (top to bottom; the export has no option texts), `next`.
+  Each option's band reaches halfway to its neighbours. The question box starts half a line above its text block.
+  The question is top-aligned with the toolbar on p1, but vertically centred on the monitor sessions.
+- `toolbar`: the drawing buttons above the panel.
+- Chart panel (largest white region), split at the axes: `title`, `y_axis` (tick labels, plus the y-axis title
+  above the plot), `plot` (inside the axes), `x_axis` (everything below the x axis, including the x-axis title),
+  `legend` (stackarea only), `chart_other` (the rest of the panel).
+- `other`: elsewhere on screen. `off_screen`: mapped outside the content. `unmapped` / `no_gaze`: no screen position.
+- The option whose radio is blue in the submit frame is `chosen`.
+
+Detection (thresholds measured on p1):
+- Axes are the lowest and leftmost long lines found by local contrast (black-hat).
+  - A contrast of ≥ 25 grey levels passes only the axes. At 15 gridlines also pass, and at 40 some axes are lost.
+  - Gaps of up to 7 px where gridlines cross are bridged. Lines must be at least 200 px long.
+  - On area charts the axis is drawn over the fill, so an absolute darkness threshold fails.
+- Sizes are scaled by panel width relative to p1 (median 1638 px). On p2–p4 (3840 px wide monitor recordings)
+  the panel is about 2400 px, and the panel's soft edge is masked so it doesn't pass as an axis.
+- Checked by eye on `<pid>_aois/<block>-<task>.png` (the submit frame with every box) for p1 (all 15 charts),
+  p4 stackarea/trends, p2 line/value and stackarea/extremum, and p3 area/trends and line/range.
+  All 60 slides of p1–p4 detect, and the chosen option matches the answer where checked.
+
+Dwell (`<pid>_aoi_dwell.csv`): the chart slide (onset → submit) is cut into 50 ms bins, like the pupil trace.
+- Each bin takes the most common AOI of its mapped gaze samples (confidence ≥ 0.6, the same as drawn gaze).
+- Per AOI: `dwell_s`, `dwell_pct`, `entries` (runs of bins), and `first_entry_s` (from onset).
+- `option` sums all options, and `option_chosen` repeats the chosen one.
+- Only **p1** has dwell, because p2–p4 have no screen mapping (see above). Their AOIs are measured but not used yet.
+
+p1, 13 analysed charts (relative tasks excluded), % of chart time, median (min–max):
+
+| AOI | median | min | max |
+|---|---|---|---|
+| plot | 35.3 | 11.9 | 51.1 |
+| question | 23.0 | 11.2 | 48.6 |
+| options (all) | 18.2 | 6.9 | 30.4 |
+| chosen option | 4.9 | 1.3 | 8.5 |
+| x_axis | 8.7 | 1.8 | 24.2 |
+| other | 7.1 | 1.1 | 12.6 |
+| y_axis | 1.3 | 0 | 9.9 |
+| title | 0.7 | 0 | 6.9 |
+
+- Plot dwell by chart type, median: stackarea 41%, area 33%, line 24%.
+- `other` (about 7%) is mostly gaze in the grey gap between the option column and the panel. With the
+  37 px median end-to-end gaze error, some of it probably belongs to the options or the panel edge.
+  There is no margin around the boxes: a sample counts only inside a box.
 
 ## Provenance records (`pupil_analysis/provenance.py`)
 
