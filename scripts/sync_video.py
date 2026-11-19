@@ -382,7 +382,7 @@ def main() -> None:
     screen_by_frame: dict[int, tuple[np.ndarray, np.ndarray]] = {}
     sg_all = pd.DataFrame()
     if args.gaze == "recorded" and not args.no_gaze_correction and screen_gaze_path.exists():
-        sg = sg_all = pd.read_csv(screen_gaze_path)
+        sg = sg_all = pd.read_csv(screen_gaze_path, dtype={"tags": str})  # tag ids or "content-..."
         if sg.confidence.min() > gaze_conf + 0.01:
             print(
                 f"warning: {screen_gaze_path.name} only has gaze with confidence >= {sg.confidence.min():.2f}; "

@@ -161,9 +161,7 @@ def plot(pupil: pd.DataFrame, result: pd.DataFrame, timeline: pd.DataFrame, filt
                 label="annotation stroke" if kept else "erased stroke",
             )
         picks = timeline[
-            (timeline.event == "answer_select")
-            & (timeline.block == r["block"])
-            & (timeline.task == r["source_task"])
+            (timeline.event == "answer_select") & (timeline.block == r["block"]) & (timeline.task == r["source_task"])
         ]
         for s in picks.to_dict("records"):
             x = s["start_pupil_s"] - r["task_start"]

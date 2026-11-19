@@ -13,6 +13,42 @@ Each trial is a 5 s fixation cross followed by a chart with a question and a dra
 From p2 on, each chart is followed by a NASA-TLX slide (`tlx-<chart>-<task>`), before the next fixation cross.
 Each block ends with a `validation-break`, during which Pupil Capture runs a screen-marker validation.
 
+## Processing a new participant
+
+Run the steps in this order. Each step reads the outputs of the earlier ones. Check the listed outputs before going on.
+
+0. **Collect** into `recordings/<pid>/`:
+   - the Pupil recording folder;
+   - the reVISit JSON export;
+   - the screen recording, renamed `<pid>_screen.mov`.
+
+   Open the recording once in Pupil Player, which writes `world_lookup.npy`. Export it with the fixation detector
+   and blink detector on; the surface tracker is optional, since it is only needed for the tag cross-check.
+1. **Event timeline and sync:** `scripts/event_timeline.py recordings/<pid>`.
+   - Check `<pid>_sync_check.csv`: every chart on/off transition should be matched in both videos.
+   - Check the measured world-video threshold and the residuals (see Clocks).
+2. **Pupil:** `scripts/task_pupil_dilation.py` and `scripts/pupil_quality.py`.
+   - If the confidence fractions are low (as on p3), rerun with `--min-confidence` (see below).
+3. **AOI boxes:** `scripts/aoi_dwell.py recordings/<pid>`. Look through `<pid>_aois/*.png`.
+   This step needs no gaze, and step 4 uses the boxes for its answer-click check.
+4. **Gaze on the screen (important):** `scripts/screen_mapping.py recordings/<pid>`.
+   - Every gaze-on-screen result depends on this step: the AOI dwell, the screen-panel gaze, and the AOI band in the videos.
+   - It registers each world frame of the chart slides to the synced screen-recording frame. No tags are
+     needed (see Gaze on the screen recording).
+   - Run a short version first with `--limit-s 60`.
+   - The full run takes about 30–40 min on 16 CPUs. Run it on Slurm:
+     `scripts/pack_for_cluster.sh <pid>` builds the tar, then copy it over, extract it, `uv sync`, and
+     `sbatch --array=<n> slurm/screen_mapping.sbatch`.
+   - Copy back `<pid>_gaze_screen.csv`, `<pid>_screen_registration_graph.npz`, `<pid>_screen_tracking_graph.npz`,
+     `<pid>_screen_mapping.json` and `<pid>_screen_mapping_*.csv`.
+   - Check in `<pid>_screen_mapping.json`:
+     - the accepted fraction of chart frames;
+     - the gaze mapped during charts;
+     - check D, how much of the gaze at the answer clicks falls on the chosen option.
+5. **AOI dwell:** rerun `scripts/aoi_dwell.py recordings/<pid>`. Now that gaze is mapped, it also writes `<pid>_aoi_dwell.csv`.
+6. **Figures and videos:** `scripts/final_charts.py`, then `scripts/sync_video.py recordings/<pid> <block> <task>`
+   for each task.
+
 ## Clocks (`pupil_analysis/timeline.py`)
 
 | clock | origin | conversion |

@@ -355,8 +355,12 @@ def _track_chunk(args):
 
 
 def track_frames_parallel(world_video, video_frame, timestamps, sift, world_indices, screen_video, content_wh,
-                          world_lag, screen_off, K, D, workers: int = 8, chunk_frames: int = 1500):  # fmt: skip
-    """`track_frames` on contiguous chunks of frames in parallel (tracking restarts at each chunk's first frame)."""
+                          world_lag, screen_off, K, D, workers: int = 8, chunk_frames: int = 120):  # fmt: skip
+    """`track_frames` on contiguous chunks of frames in parallel (tracking restarts at each chunk's first frame).
+
+    Chunks are small (2 s at 60 fps) so every worker stays busy; a restart only costs the previous-frame start
+    for one frame.
+    """
     from multiprocessing import get_context
 
     idx = np.asarray(world_indices)
@@ -367,5 +371,6 @@ def track_frames_parallel(world_video, video_frame, timestamps, sift, world_indi
     with get_context("spawn").Pool(workers) as pool:
         for n, part in enumerate(pool.imap(_track_chunk, args)):
             rows += part
-            print(f"  tracked chunk {n + 1}/{len(chunks)}", flush=True)
+            if (n + 1) % 25 == 0 or n + 1 == len(chunks):
+                print(f"  tracked chunk {n + 1}/{len(chunks)}", flush=True)
     return rows

@@ -39,7 +39,7 @@ def dwell_names(aois: list[AOI]) -> list[str]:
 
 
 def load_screen_gaze(pdir: Path, min_conf: float) -> pd.DataFrame:
-    sg = pd.read_csv(pdir / f"{pdir.name}_gaze_screen.csv")
+    sg = pd.read_csv(pdir / f"{pdir.name}_gaze_screen.csv", dtype={"tags": str})  # tag ids or "content-..."
     if sg.confidence.min() > min_conf + 0.01:
         print(f"warning: gaze_screen.csv only has confidence >= {sg.confidence.min():.2f}; rerun screen_mapping.py")
     return sg[sg.confidence >= min_conf]

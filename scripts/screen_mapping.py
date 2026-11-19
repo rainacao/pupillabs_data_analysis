@@ -62,6 +62,7 @@ from pupil_analysis.surface import (
 
 MIN_TAGS = 2
 MIN_ECC = 0.0  # content registration: accepted ECC correlation (set from the p1 comparison with tags)
+CLICK_WINDOW_S = 0.3  # check D: gaze window before an answer click (hand-set)
 DISPLAY_MIN_TAGS = 3  # frames used to locate the display corners
 
 
@@ -161,24 +162,39 @@ def tag_homographies(pdir: Path, rec: Path, timeline: pd.DataFrame, K: np.ndarra
 
 def content_homographies(pdir: Path, rec: Path, timeline: pd.DataFrame, K: np.ndarray, D: np.ndarray, screen_wh,
                          world_lag: float, screen_off: float, rerun: bool = False, workers: int = 8,
-                         limit_s: float | None = None) -> tuple[pd.DataFrame, pd.DataFrame, dict]:  # fmt: skip
+                         limit_s: float | None = None,
+                         slides: str = "graph",
+                         only: str | None = None) -> tuple[pd.DataFrame, pd.DataFrame, dict]:  # fmt: skip
     """Per-frame homographies by registering each world frame to the synced screen-recording frame.
 
-    Registers every world frame from the first to the last study event (cached in
-    `<pid>_screen_registration.npz`; with `limit_s`, only the first `limit_s` seconds, cached separately).
+    `slides="graph"` registers only the world frames during the chart slides (`graph` events of the event
+    timeline, i.e. the reVISit chart shown -> answer submitted); `"all"` every frame from the first to the last
+    study event. Cached in `<pid>_screen_registration_<slides>.npz`; with `limit_s`, only frames within the first
+    `limit_s` seconds from the first selected frame, cached separately.
     Returns (accepted frames as `world_index`, `H`, `n_tags`, `tags`;
     all frames with their scores; provenance dict).
     """
     pid = pdir.name
-    suffix = f"_first{limit_s:g}s" if limit_s else ""
+    suffix = f"_{slides}" + (f"_{only.replace('/', '-')}" if only else "") + (f"_first{limit_s:g}s" if limit_s else "")
     cache = pdir / f"{pid}_screen_registration{suffix}.npz"
     lookup = load_frame_lookup(rec)
     ev = timeline[timeline.in_recording.astype(str).eq("True")]
-    t0, t1 = ev.start_pupil_s.min() - 1.0, ev.end_pupil_s.max() + 1.0
-    if limit_s:
-        t1 = min(t1, t0 + limit_s)
     ts = lookup.timestamp.to_numpy()
-    frames = np.flatnonzero((ts >= t0) & (ts <= t1))
+    if slides == "graph":
+        sel = np.zeros(len(ts), bool)
+        charts = ev[ev.event == "graph"]
+        if only:
+            block, task = only.split("/")
+            charts = charts[(charts.block == block) & (charts.task == task)]
+            if charts.empty:
+                raise SystemExit(f"--only {only}: no such chart in the event timeline")
+        for g in charts.itertuples():
+            sel |= (ts >= g.start_pupil_s) & (ts < g.end_pupil_s)
+    else:
+        sel = (ts >= ev.start_pupil_s.min() - 1.0) & (ts <= ev.end_pupil_s.max() + 1.0)
+    frames = np.flatnonzero(sel)
+    if limit_s and len(frames):
+        frames = frames[ts[frames] <= ts[frames[0]] + limit_s]
     if rerun or not cache.exists():
         print(f"registering {len(frames)} world frames to the screen recording ({workers} workers) ...")
         rows = register_frames(rec / "world.mp4", lookup.video_frame.to_numpy(), ts, frames,
@@ -215,7 +231,7 @@ def content_homographies(pdir: Path, rec: Path, timeline: pd.DataFrame, K: np.nd
                          "n_tags": acc.n_inliers, "tags": "content-" + acc.init.astype(str)})  # fmt: skip
     print(f"content registration: {len(acc)}/{len(reg)} frames accepted (ECC correlation >= {MIN_ECC}); "
           f"init from SIFT {(acc.init == 'sift').sum()}, tracked {(acc.init == 'track').sum()}")  # fmt: skip
-    info = {"registration_cache": cache, "tracking_cache": track_cache, "frames": len(reg), "accepted": len(acc),
+    info = {"registration_cache": cache, "tracking_cache": track_cache, "slides": slides, "frames": len(reg), "accepted": len(acc),
             "min_ecc": MIN_ECC, "accepted_from_sift": int((acc.init == "sift").sum()),
             "accepted_tracked": int((acc.init == "track").sum()),
             "median_ecc_accepted": float(acc.ecc.median()) if len(acc) else None,
@@ -259,8 +275,17 @@ def main() -> None:
         "--limit-s",
         type=float,
         default=None,
-        help="content registration of only the first N s of the study (quick validation run)",
+        help="content registration of only the first N s of the selected slides (quick validation run)",
     )
+    ap.add_argument(
+        "--only",
+        default=None,
+        metavar="BLOCK/TASK",
+        help="content method: register only this chart, e.g. area/value (cached separately)",
+    )
+    ap.add_argument("--slides", choices=["graph", "all"], default="graph",
+                    help="content method: register only the chart slides (default; where the AOIs are) or every "
+                         "frame of the study (also fixation crosses and validations, for checks A and B)")  # fmt: skip
     ap.add_argument(
         "--min-confidence",
         type=float,
@@ -294,7 +319,7 @@ def main() -> None:
     reg, content_info = None, None
     if args.method == "content":
         homs, reg, content_info = content_homographies(pdir, rec, timeline, K, D, screen_wh, world_lag, screen_off,
-                                                       args.reregister, args.workers, args.limit_s)  # fmt: skip
+                                                       args.reregister, args.workers, args.limit_s, args.slides, args.only)  # fmt: skip
     elif tag_homs is None:
         raise SystemExit(f"--method {args.method} needs the bezel tags, which were not found")
     else:
@@ -373,6 +398,37 @@ def main() -> None:
         if name == "validation_marker":
             summary[str(name)]["per_validation_median_px"] = g.groupby("validation").err_px.median().round(1).to_dict()
         print(name, summary[str(name)])
+
+    # check D: gaze at each answer click vs the chosen option's box (gaze + geometry, during the charts).
+    # Needs <pid>_aois.csv (scripts/aoi_dwell.py measures the boxes without gaze). The click time is reVISit's
+    # answer_select (between mousedown and mouseup, SPEC.md); gaze is taken over the CLICK_WINDOW_S before it.
+    aois_path = pdir / f"{pid}_aois.csv"
+    if aois_path.exists():
+        aois = pd.read_csv(aois_path)
+        rows = []
+        for e in timeline[timeline.event == "answer_select"].itertuples():
+            box = aois[(aois.block == e.block) & (aois.task == e.task) & aois.chosen.astype(str).eq("True")]
+            g = gs[(gs.timestamp >= e.start_pupil_s - CLICK_WINDOW_S) & (gs.timestamp <= e.start_pupil_s)]
+            g = g.dropna(subset=["sx"])
+            if box.empty or len(g) < 5:
+                continue
+            x0, y0, x1, y1 = box.iloc[0][["x0", "y0", "x1", "y1"]].astype(float)
+            gx, gy = float(g.sx.median()), float(g.sy.median())
+            dx, dy = max(x0 - gx, 0.0, gx - x1), max(y0 - gy, 0.0, gy - y1)
+            rows.append({"block": e.block, "task": e.task, "n": len(g), "gaze_x": gx, "gaze_y": gy,
+                         "option_box": [x0, y0, x1, y1], "dist_px": float(np.hypot(dx, dy))})  # fmt: skip
+        if rows:
+            cl = pd.DataFrame(rows)
+            cl.to_csv(pdir / f"{pid}_screen_mapping_clicks.csv", index=False)
+            summary["answer_click"] = {"n": len(cl), "on_chosen_option": round(float((cl.dist_px == 0).mean()), 3),
+                                       "median_dist_px": round(float(cl.dist_px.median()), 1),
+                                       "max_dist_px": round(float(cl.dist_px.max()), 1),
+                                       "window_s": CLICK_WINDOW_S,
+                                       "how": "median mapped gaze over the window before the click; distance to "
+                                              "the chosen option's band (0 = inside)"}  # fmt: skip
+            print("answer_click", summary["answer_click"])
+    else:
+        print(f"no {aois_path.name}: skipping the answer-click check (run scripts/aoi_dwell.py first)")
 
     # check C: content registration vs tags, on frames where both exist (p1)
     if reg is not None and tag_homs is not None and len(tag_homs):
