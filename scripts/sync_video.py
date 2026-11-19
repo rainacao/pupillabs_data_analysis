@@ -3,8 +3,9 @@
     uv run python scripts/sync_video.py recordings/p1 area trends
     uv run python scripts/sync_video.py recordings/p1 stackarea value-absolute --pad 2
 
-Writes `<participant>/videos/<pid>_<block>-<task>_sync.mp4` (60 fps, Pupil-time grid), covering
-the task's fixation cross through the end of the chart, plus `--pad` seconds each side.
+Writes `<participant>/videos/<pid>_<block>-<task>_sync.mp4` (60 fps, Pupil-time grid; `--out-dir` picks
+another folder under the participant), covering the task's fixation cross through the end of the chart, plus
+`--pad` seconds each side. `scripts/render_sync_videos.sh` renders every task of a participant.
 
 Layout:
 - Top left: world camera, with the gaze samples of each frame (green) and their mean (red ring),
@@ -326,6 +327,9 @@ def main() -> None:
         default=GAZE_MIN_CONFIDENCE,
         help=f"confidence floor for drawn gaze (default {GAZE_MIN_CONFIDENCE})",
     )
+    ap.add_argument(
+        "--out-dir", default="videos", help="output folder, relative to the participant folder (default videos)"
+    )
     args = ap.parse_args()
     gaze_conf: float = args.gaze_min_confidence
     dil_suffix = confidence_suffix(args.min_confidence)
@@ -419,8 +423,8 @@ def main() -> None:
     frame_h = TOP_H + STRIP_H + plot_h
     aoi_t = aoi_bins.index.to_numpy() if aoi_bins is not None else np.array([])
 
-    out_dir = pdir / "videos"
-    out_dir.mkdir(exist_ok=True)
+    out_dir = pdir / args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"{pid}_{args.block}-{args.task}_sync{video_suffix}.mp4"
     writer = cv2.VideoWriter(str(out), cv2.VideoWriter.fourcc(*"avc1"), FPS, (width, frame_h))
     series_t = series.index.to_numpy()

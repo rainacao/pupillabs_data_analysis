@@ -46,8 +46,12 @@ Run the steps in this order. Each step reads the outputs of the earlier ones. Ch
      - the gaze mapped during charts;
      - check D, how much of the gaze at the answer clicks falls on the chosen option.
 5. **AOI dwell:** rerun `scripts/aoi_dwell.py recordings/<pid>`. Now that gaze is mapped, it also writes `<pid>_aoi_dwell.csv`.
-6. **Figures and videos:** `scripts/final_charts.py`, then `scripts/sync_video.py recordings/<pid> <block> <task>`
-   for each task.
+6. **Figures and videos:** `scripts/final_charts.py`, then `scripts/render_sync_videos.sh <pid> ...`.
+   - It runs `scripts/sync_video.py` for every chart task (13 per participant).
+   - It writes to `recordings/<pid>/videos_aoi/`, with per-task logs in `videos_aoi/logs/`.
+   - It reports any video rendered without AOI overlays.
+   - `scripts/run_screen_mapping_all.sh <pid> ...` runs step 4 locally for several participants in a row.
+     The log is `<pid>_screen_mapping.log`.
 
 ## Clocks (`pupil_analysis/timeline.py`)
 
