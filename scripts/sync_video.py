@@ -17,12 +17,14 @@ Layout:
 - Top right: the tablet screen recording, with gaze mapped onto it through the bezel AprilTags
   (`<pid>_gaze_screen.csv` from `scripts/screen_mapping.py`; drawn for the default recorded, corrected gaze).
   Each output frame shows the gaze samples of the world frame shown on the left.
+  With `<pid>_aois.csv` (from `scripts/aoi_dwell.py`), the chart's AOIs are outlined while the panel shows the
+  chart, and the AOI being looked at is filled.
 - Middle strip: time from chart onset, current slide, pen up/down (annotation strokes), the
-  multiple-choice option once chosen (highlighted for 1 s after the click), and each eye's % change
-  from its fixation-cross baseline plus their mean.
+  multiple-choice option once chosen (highlighted for 1 s after the click), each eye's % change
+  from its fixation-cross baseline plus their mean, and the gazed AOI.
 - Bottom: the same pupil trace as `<pid>_pupil_dilation.png` (2D diameter, 50 ms bins, mean of
   eyes smoothed 250 ms), with stroke bands, a dashed purple line where an option was chosen, and a
-  moving cursor.
+  moving cursor. Under it, with AOIs, a band of the gazed AOI per 50 ms bin over the chart slide.
 
 Sync: everything is placed on Pupil time.
 - World frames, gaze and pupil data are already in Pupil time.
@@ -58,6 +60,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 
+from pupil_analysis.aoi import AOI_COLORS_HEX, aois_from_frame, binned_aoi, color_bgr, draw_aois, group
 from pupil_analysis.gaze import correct_gaze, validation_offsets
 from pupil_analysis.io import load_frame_lookup, load_gaze
 from pupil_analysis.provenance import write_record
@@ -68,8 +71,12 @@ FPS = 60
 GAZE_MIN_CONFIDENCE = 0.6  # drawn gaze (load_gaze's default)
 BIN_S, PEAK_SMOOTH_S = 0.05, 0.25  # same as task_pupil_dilation.py
 TOP_H = 720  # height of the two video panels
-STRIP_H = 110
+STRIP_H = 150
 PLOT_H = 340
+AOI_BAND_H = 110  # extra plot height for the AOI band, when there is one
+# Labels in the AOI band legend (the band shows option groups and the rest as in pupil_analysis.aoi).
+AOI_LEGEND = ["question", "option", "next", "toolbar", "title", "y_axis", "plot", "x_axis", "legend",
+              "chart_other", "other", "off_screen"]  # fmt: skip
 BLACK_LEVEL = 16  # a screen-recording row is letterbox if no pixel in it exceeds this in any sampled frame
 EYE_LABEL = {0: "eye0 (right)", 1: "eye1 (left)"}
 COLORS_BGR = {0: (180, 119, 31), 1: (14, 127, 255), "mean": (0, 0, 0)}  # matplotlib C0, C1, black
@@ -152,10 +159,39 @@ def correctness(is_correct) -> str:
     return {"True": "correct", "False": "wrong"}.get(str(is_correct), "")
 
 
-def plot_panel(series, strokes, picks, row, t_range, width):
-    """Static pupil plot as a BGR image, plus a function mapping s-from-onset to pixel x."""
+def aoi_band(ax, bins: pd.Series, bin_s: float) -> None:
+    """Gazed AOI over time as coloured runs; `bins` index = s from chart onset. No-gaze bins stay blank."""
+    labels = bins.to_numpy()
+    t = bins.index.to_numpy()
+    starts = np.flatnonzero(np.r_[True, labels[1:] != labels[:-1]])
+    ends = np.r_[starts[1:], len(labels)]
+    for s, e in zip(starts, ends):
+        if labels[s] in ("no_gaze", "unmapped"):
+            continue
+        ax.axvspan(t[s], t[e - 1] + bin_s, color=AOI_COLORS_HEX[group(labels[s])], lw=0)
+    present = {group(x) for x in labels}
+    handles = [plt.Rectangle((0, 0), 1, 1, color=AOI_COLORS_HEX[n]) for n in AOI_LEGEND if n in present]
+    names = [n.replace("_", " ") for n in AOI_LEGEND if n in present]
+    leg = ax.legend(handles, names, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=len(names), fontsize=8,
+              frameon=False, handlelength=1.2)  # fmt: skip
+    leg.set_in_layout(False)  # sits in the gap above the band (hspace); keep it out of tight_layout
+    ax.set_yticks([])
+    ax.set_ylabel("gaze\nAOI", rotation=0, ha="right", va="center", fontsize=9)
+
+
+def plot_panel(series, strokes, picks, row, t_range, width, aoi_bins: pd.Series | None = None):
+    """Static pupil plot as a BGR image, plus a function mapping s-from-onset to pixel x.
+
+    With `aoi_bins` (gazed AOI per 50 ms bin, s from onset), an AOI band is drawn under the trace on the same x axis.
+    """
     dpi = 100
-    fig, ax = plt.subplots(figsize=(width / dpi, PLOT_H / dpi), dpi=dpi)
+    height = PLOT_H + (AOI_BAND_H if aoi_bins is not None else 0)
+    if aoi_bins is not None:
+        fig, (ax, band) = plt.subplots(2, 1, figsize=(width / dpi, height / dpi), dpi=dpi, sharex=True,
+                                       gridspec_kw={"height_ratios": [5, 1]})  # fmt: skip
+    else:
+        fig, ax = plt.subplots(figsize=(width / dpi, height / dpi), dpi=dpi)
+        band = None
     for s in strokes.itertuples():
         ax.axvspan(s.start_pupil_s - row.task_start, s.end_pupil_s - row.task_start, color="C2", alpha=0.3, lw=0)
     ax.plot(series.index, series[0], color="C0", lw=0.8, alpha=0.6, label=EYE_LABEL[0])
@@ -172,14 +208,23 @@ def plot_panel(series, strokes, picks, row, t_range, width):
         ax.text(x, 0.97, label, transform=ax.get_xaxis_transform(), rotation=90, ha="right", va="top",
                 fontsize=8, color="C4")  # fmt: skip
     ax.set_xlim(*t_range)
-    ax.set_xlabel("s from chart onset (negative = fixation cross)")
     ax.set_ylabel("% change from baseline")
     ax.legend(loc="lower left", fontsize=8, ncol=5, framealpha=0.8)
-    fig.tight_layout()
+    if band is not None and aoi_bins is not None:
+        aoi_band(band, aoi_bins, BIN_S)
+        band.axvline(0, color="k", lw=0.8)
+    (band if band is not None else ax).set_xlabel("s from chart onset (negative = fixation cross)")
+    if band is None:
+        fig.tight_layout()
+    else:  # tight_layout does not handle the shared-x pair; margins in px, as the single plot gets
+        h = fig.get_figheight() * dpi
+        fig.subplots_adjust(left=75 / width, right=1 - 15 / width, top=1 - 10 / h, bottom=50 / h, hspace=0.45)
     canvas = FigureCanvasAgg(fig)
     canvas.draw()
     img = cv2.cvtColor(np.asarray(canvas.buffer_rgba()), cv2.COLOR_RGBA2BGR)
-    y_top, y_bot = (img.shape[0] - ax.transData.transform([(0, y) for y in ax.get_ylim()])[:, 1]).astype(int)[::-1]
+    bottom_ax = band if band is not None else ax  # the cursor spans the trace and the AOI band
+    y_top = int(img.shape[0] - ax.transData.transform((0, ax.get_ylim()[1]))[1])
+    y_bot = int(img.shape[0] - bottom_ax.transData.transform((0, bottom_ax.get_ylim()[0]))[1])
 
     def to_x(t: float) -> int:
         return round(ax.transData.transform((t, 0))[0])
@@ -269,10 +314,18 @@ def main() -> None:
     ap.add_argument("--pad", type=float, default=1.0, help="seconds before the cross and after the chart")
     ap.add_argument("--gaze", choices=["recorded", "player"], default="recorded", help="gaze source to draw")
     ap.add_argument("--no-gaze-correction", action="store_true", help="draw gaze without the validation offset")
-    ap.add_argument("--min-confidence", type=float, default=DEFAULT_MIN_CONFIDENCE,
-                    help=f"pupil confidence floor for the trace (default {DEFAULT_MIN_CONFIDENCE})")
-    ap.add_argument("--gaze-min-confidence", type=float, default=GAZE_MIN_CONFIDENCE,
-                    help=f"confidence floor for drawn gaze (default {GAZE_MIN_CONFIDENCE})")
+    ap.add_argument(
+        "--min-confidence",
+        type=float,
+        default=DEFAULT_MIN_CONFIDENCE,
+        help=f"pupil confidence floor for the trace (default {DEFAULT_MIN_CONFIDENCE})",
+    )
+    ap.add_argument(
+        "--gaze-min-confidence",
+        type=float,
+        default=GAZE_MIN_CONFIDENCE,
+        help=f"confidence floor for drawn gaze (default {GAZE_MIN_CONFIDENCE})",
+    )
     args = ap.parse_args()
     gaze_conf: float = args.gaze_min_confidence
     dil_suffix = confidence_suffix(args.min_confidence)
@@ -327,34 +380,57 @@ def main() -> None:
     # gaze on the screen panel: mapped by screen_mapping.py (recorded gaze, offset-corrected)
     screen_gaze_path = pdir / f"{pid}_gaze_screen.csv"
     screen_by_frame: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    sg_all = pd.DataFrame()
     if args.gaze == "recorded" and not args.no_gaze_correction and screen_gaze_path.exists():
-        sg = pd.read_csv(screen_gaze_path)
+        sg = sg_all = pd.read_csv(screen_gaze_path)
         if sg.confidence.min() > gaze_conf + 0.01:
-            print(f"warning: {screen_gaze_path.name} only has gaze with confidence >= {sg.confidence.min():.2f}; "
-                  f"rerun screen_mapping.py --min-confidence {gaze_conf}")
+            print(
+                f"warning: {screen_gaze_path.name} only has gaze with confidence >= {sg.confidence.min():.2f}; "
+                f"rerun screen_mapping.py --min-confidence {gaze_conf}"
+            )
         sg = sg[sg.confidence >= gaze_conf].dropna(subset=["sx"])
         sg = sg[sg.frame.isin(w_idx)]
         screen_by_frame = {int(f): (g.sx.to_numpy() * screen_scale, g.sy.to_numpy() * screen_scale)
                            for f, g in sg.groupby("frame")}  # fmt: skip
     else:
         print(f"no gaze on the screen panel (needs {screen_gaze_path.name} and recorded, corrected gaze)")
+    # AOIs of this chart (scripts/aoi_dwell.py) and the gazed AOI per 50 ms bin over the chart slide
+    aois_path = pdir / f"{pid}_aois.csv"
+    aois, aoi_bins = [], None
+    if screen_by_frame and aois_path.exists():
+        a = pd.read_csv(aois_path)
+        aois = aois_from_frame(a[(a.block == args.block) & (a.task == args.task)])
+    if aois:
+        aoi_gaze = sg_all[sg_all.confidence >= gaze_conf]
+        aoi_bins = binned_aoi(aoi_gaze, row.task_start, row.task_end, BIN_S, aois, content_wh)
+        print("gaze dwell: " + ", ".join(f"{k} {v:.0%}" for k, v in
+                                         aoi_bins.map(group).value_counts(normalize=True).head(5).items()))  # fmt: skip
+    else:
+        print(f"no AOIs (needs {aois_path.name} from aoi_dwell.py and gaze on the screen panel)")
     print("reading screen recording ...")
     screen = screen_frames(screen_video, t_start - world_lag + screen_off, len(T), (screen_w, TOP_H), content_wh)
 
     width = 1280 + screen_w
     pupil = load_pupil_diameter(rec, min_confidence=args.min_confidence, measure="2d")
     series = pupil_series(pupil, row)
-    plot_img, to_x, (y_top, y_bot) = plot_panel(series, strokes, picks, row, (rel[0], rel[-1]), width)
-    plot_img = cv2.resize(plot_img, (width, PLOT_H))
+    plot_img, to_x, (y_top, y_bot) = plot_panel(series, strokes, picks, row, (rel[0], rel[-1]), width, aoi_bins)
+    plot_h = PLOT_H + (AOI_BAND_H if aoi_bins is not None else 0)
+    plot_img = cv2.resize(plot_img, (width, plot_h))  # no-op unless matplotlib rounded the figure size
+    frame_h = TOP_H + STRIP_H + plot_h
+    aoi_t = aoi_bins.index.to_numpy() if aoi_bins is not None else np.array([])
 
     out_dir = pdir / "videos"
     out_dir.mkdir(exist_ok=True)
     out = out_dir / f"{pid}_{args.block}-{args.task}_sync{video_suffix}.mp4"
-    writer = cv2.VideoWriter(str(out), cv2.VideoWriter.fourcc(*"avc1"), FPS, (width, TOP_H + STRIP_H + PLOT_H))
+    writer = cv2.VideoWriter(str(out), cv2.VideoWriter.fourcc(*"avc1"), FPS, (width, frame_h))
     series_t = series.index.to_numpy()
     try:
         for i, (t, r) in enumerate(zip(T, rel)):
-            frame = np.full((TOP_H + STRIP_H + PLOT_H, width, 3), 255, np.uint8)
+            frame = np.full((frame_h, width, 3), 255, np.uint8)
+            # gazed AOI: the 50 ms bin at r (chart slide only)
+            cur_aoi = None
+            if aoi_bins is not None and 0 <= r < aoi_t[-1] + BIN_S:
+                cur_aoi = aoi_bins.iloc[min(int(r // BIN_S), len(aoi_bins) - 1)]
             wf = world.get(int(w_idx[i]))
             wf = wf.copy() if wf is not None else np.full((720, 1280, 3), 128, np.uint8)
             if int(w_idx[i]) in by_frame:
@@ -367,12 +443,14 @@ def main() -> None:
             draw_fixation_list(wf, fixations, t, row.task_start)
             frame[:TOP_H, :1280] = wf
             sf = screen[i].copy()
+            # AOI boxes while the screen panel (delayed by the world lag) shows this chart
+            if aois and row.task_start <= t - world_lag < row.task_end:
+                draw_aois(sf, aois, screen_scale, highlight=cur_aoi, labels=True)
             if int(w_idx[i]) in screen_by_frame:
                 draw_screen_gaze(sf, *screen_by_frame[int(w_idx[i])])
             frame[:TOP_H, 1280:] = sf
             boxed_label(frame, f"world camera + {gaze_note}  (frame {w_idx[i]})", (12, 30))
-            boxed_label(frame, "screen recording" + (" + mapped gaze" if screen_by_frame else ""),
-                        (1292, TOP_H - 16))
+            boxed_label(frame, "screen recording" + (" + mapped gaze" if screen_by_frame else ""), (1292, TOP_H - 16))
 
             # status strip
             y0 = TOP_H
@@ -388,8 +466,11 @@ def main() -> None:
             if len(chosen):
                 c = chosen.iloc[-1]
                 fresh = t - c.start_pupil_s < 1.0
-                txt = f"OPTION CHOSEN: {c.answer} ({correctness(c.is_correct)})" if fresh else \
-                    f"chosen at {c.start_pupil_s - row.task_start:+.2f} s: {c.answer} ({correctness(c.is_correct)})"
+                txt = (
+                    f"OPTION CHOSEN: {c.answer} ({correctness(c.is_correct)})"
+                    if fresh
+                    else f"chosen at {c.start_pupil_s - row.task_start:+.2f} s: {c.answer} ({correctness(c.is_correct)})"
+                )
                 put(frame, txt, (1640, y0 + 42), 0.8 if fresh else 0.7, (189, 103, 148) if fresh else (120, 120, 120),
                     2)  # fmt: skip
             k = np.searchsorted(series_t, r) - 1
@@ -402,6 +483,18 @@ def main() -> None:
                 x += 330
             put(frame, "pupil diameter vs fixation-cross baseline (2D, 50 ms bins; mean smoothed 250 ms)",
                 (1010, y0 + 88), 0.55, (90, 90, 90), 1)  # fmt: skip
+            if aois:
+                if cur_aoi is None:
+                    put(frame, "gaze AOI: -- (chart slide only)", (16, y0 + 134), 0.8, (120, 120, 120))
+                else:
+                    tag = " (chosen option)" if any(a.name == cur_aoi and a.chosen for a in aois) else ""
+                    txt = f"gaze AOI: {cur_aoi.replace('_', ' ')}{tag}"
+                    known = cur_aoi not in ("no_gaze", "unmapped")
+                    if known:
+                        cv2.rectangle(frame, (16, y0 + 114), (40, y0 + 138), color_bgr(cur_aoi), -1)
+                    put(frame, txt, (52 if known else 16, y0 + 134), 0.8, (0, 0, 0) if known else (120, 120, 120))
+                put(frame, "gazed AOI per 50 ms bin: most common AOI of the mapped gaze samples", (1010, y0 + 134),
+                    0.55, (90, 90, 90), 1)  # fmt: skip
 
             # plot + cursor
             frame[TOP_H + STRIP_H :] = plot_img
@@ -463,6 +556,10 @@ def main() -> None:
                 "screen_content_px": content_wh,
                 "screen_content_how": f"automatic: last row brighter than {BLACK_LEVEL} in 5 sampled frames",
                 "screen_gaze": str(screen_gaze_path) if screen_by_frame else None,
+                "aois": {"source": str(aois_path), "bin_s": BIN_S,
+                         "bin_label": "most common AOI of the bin's mapped gaze samples (confidence >= gaze floor)",
+                         "boxes_shown": "while the delayed screen panel shows the chart slide",
+                         "gazed_aoi_time": "gaze (Pupil) time, not delayed"} if aois else None,
                 "eye_labels": EYE_LABEL,
             },
             "sync_params": sync_params,

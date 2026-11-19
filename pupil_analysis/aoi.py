@@ -89,7 +89,7 @@ def draw_aois(img: np.ndarray, aois: list[AOI], scale: float = 1.0, highlight: s
             x0, y0 = a.rects[0][:2]
             text = a.name + (" (chosen)" if a.chosen else "")
             cv2.putText(img, text, (int(x0 * scale) + 4, int(y0 * scale) + (14 if scale < 1 else 18)), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.5 if scale < 1 else 0.9, c, 2, cv2.LINE_AA)  # fmt: skip
+                        0.45 if scale < 1 else 0.9, c, 1 if scale < 1 else 2, cv2.LINE_AA)  # fmt: skip
 
 
 def panel_box(gray: np.ndarray) -> tuple[int, int, int, int]:
