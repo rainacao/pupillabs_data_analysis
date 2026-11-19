@@ -29,13 +29,17 @@ import pandas as pd
 
 WHITE_LEVEL = 200  # grey level counted as white (chart panel, radio buttons, enabled tool buttons)
 BUTTON_LEVEL = 170  # disabled tool buttons are 181 on p1; the page background is 115
-DARK_LEVEL = 120  # text: grey <= this
+DARK_LEVEL = 120  # text on the white chart panel: grey <= this
+PAGE_TEXT_LEVEL = 60  # text on the grey page (background 115 on p1, black text): grey <= this
 # Axis lines are 1-2 px, antialiased, and on area charts drawn over the fill, so they are found by local contrast:
 # a pixel darker by >= LINE_CONTRAST than the brightest pixel within 3 px across the line (black-hat, 7 px).
 # Measured on p1 (5 charts): at 15 gridlines also pass, at 25 only the two axes, at 40 some axes are lost.
 LINE_CONTRAST = 25
 GAP_BRIDGE = 7  # px gap along a line that is bridged
 AXIS_MIN_LEN = 200  # px; a straight line this long is an axis line (tick marks and text are far shorter)
+# The px sizes above were set on p1 (iPad, 2386 x 1668), where the chart panel is 1594-1704 px wide (median 1638).
+# Other displays draw the same page larger (p4, 3840 x 2160 monitor: ~2400 px), so they are scaled by panel width.
+P1_PANEL_W = 1638
 
 # Fixed AOI order: first match wins; also the row order of the dwell table.
 CHART_AOIS = ["title", "y_axis", "plot", "x_axis", "legend", "chart_other"]
@@ -101,6 +105,8 @@ def panel_box(gray: np.ndarray) -> tuple[int, int, int, int]:
 
 def _components(mask: np.ndarray) -> np.ndarray:
     """Connected-component stats (x, y, w, h, area) of a boolean mask, background dropped."""
+    if mask.size == 0:  # OpenCV segfaults on an empty image
+        return np.zeros((0, 5), np.int32)
     return cv2.connectedComponentsWithStats(mask.astype(np.uint8))[2][1:]
 
 
@@ -118,17 +124,23 @@ def axis_lines(bgr: np.ndarray, panel: tuple[int, int, int, int]) -> tuple[tuple
     """
     left, top, right, bottom = panel
     sub = cv2.cvtColor(bgr[top:bottom, left:right], cv2.COLOR_BGR2GRAY)
+    scale = (right - left) / P1_PANEL_W
+    k = 2 * round(3 * scale) + 1  # black-hat width across the line: 7 px on p1
+    gap, min_len = max(round(GAP_BRIDGE * scale), 1), round(AXIS_MIN_LEN * scale)
 
     def lines(across: tuple[int, int], along: tuple[int, int]) -> np.ndarray:
         contrast = cv2.morphologyEx(sub, cv2.MORPH_CLOSE, np.ones(across, np.uint8)).astype(int) - sub
         mask = (contrast >= LINE_CONTRAST).astype(np.uint8)
         # Gridlines crossing an axis lower its contrast for 1-3 px (p1 line/value); bridge such gaps first.
-        bridge = np.ones((1, GAP_BRIDGE) if along[0] == 1 else (GAP_BRIDGE, 1), np.uint8)
+        bridge = np.ones((1, gap) if along[0] == 1 else (gap, 1), np.uint8)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, bridge)
         return cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones(along, np.uint8))
 
-    horiz = lines((7, 1), (1, AXIS_MIN_LEN))
-    vert = lines((1, 7), (AXIS_MIN_LEN, 1))
+    horiz = lines((k, 1), (1, min_len))
+    vert = lines((1, k), (min_len, 1))
+    # The panel's own edge against the grey page is soft on scaled recordings (p4) and would pass as a line.
+    for m in (horiz, vert):
+        m[:k], m[-k:], m[:, :k], m[:, -k:] = 0, 0, 0, 0
     rows, cols = np.flatnonzero(horiz.any(axis=1)), np.flatnonzero(vert.any(axis=0))
     if not len(rows) or not len(cols):
         raise ValueError("no axis lines found in the chart panel")
@@ -229,6 +241,23 @@ def is_selected(bgr: np.ndarray, box) -> bool:
     return bool(((sub[..., 0] - sub[..., 2]) > 120).mean() > 0.3)
 
 
+def question_top(gray: np.ndarray, col: int, y_min: int, y_max: int) -> int:
+    """Top of the question text: the block of text lines just above the options, in the column left of `col`.
+
+    Text lines are rows with dark pixels; going up from the options, lines belong to the question while the gap to
+    the next one is under two line heights. Half a line height is added above it. The question is top-aligned with
+    the toolbar on p1 but vertically centred on the monitor sessions (p4), so it is measured.
+    """
+    lines = _runs((gray[y_min:y_max, :col] <= PAGE_TEXT_LEVEL).any(axis=1))
+    if not lines:
+        return y_min
+    height = float(np.median([e - s for s, e in lines]))
+    first = len(lines) - 1
+    while first > 0 and lines[first][0] - lines[first - 1][1] < 2 * height:
+        first -= 1
+    return max(y_min + int(lines[first][0] - height / 2), y_min)
+
+
 def detect_aois(bgr: np.ndarray, final_bgr: np.ndarray | None = None) -> list[AOI]:
     """AOIs of one chart slide, from a clean frame (`bgr`, before any annotation or selection).
 
@@ -254,7 +283,8 @@ def detect_aois(bgr: np.ndarray, final_bgr: np.ndarray | None = None) -> list[AO
         o.chosen = final_bgr is not None and is_selected(final_bgr, box)
         options.append(o)
     first_option_top = options[0].rects[0][1]
-    aois = [AOI("toolbar", [tool]), AOI("question", [(0, tool[1], col, first_option_top)]), *options]
+    q_top = question_top(gray, col, tool[1], first_option_top)
+    aois = [AOI("toolbar", [tool]), AOI("question", [(0, q_top, col, first_option_top)]), *options]
     if nxt is not None:
         aois.append(AOI("next", [nxt]))
     aois += chart_aois(bgr, panel)

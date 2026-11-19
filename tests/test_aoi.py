@@ -127,3 +127,18 @@ def test_binned_aoi_and_dwell():
     # a bin with mapped and unmapped samples takes the mapped label
     g2 = pd.DataFrame({"timestamp": [100.01, 100.02, 100.03], "sx": [np.nan, np.nan, 15], "sy": [np.nan, np.nan, 5]})
     assert binned_aoi(g2, 100.0, 100.05, 0.05, aois, (100, 100)).iloc[0] == "b"
+
+
+def test_scaled_display_finds_axes_not_panel_edge():
+    # monitor sessions draw the same page ~1.5x larger, with soft (interpolated) edges
+    big = cv2.resize(slide(), None, fx=1.5, fy=1.5, interpolation=cv2.INTER_LINEAR)
+    gray = cv2.cvtColor(big, cv2.COLOR_BGR2GRAY)
+    (xa_y, _, _), (ya_x, ya_top, _) = axis_lines(big, panel_box(gray))
+    assert abs(xa_y - 1.5 * AXIS_Y) <= 3 and abs(ya_x - 1.5 * AXIS_X) <= 3 and abs(ya_top - 1.5 * AXIS_TOP) <= 3
+
+
+def test_question_starts_at_its_text():
+    a = by_name(detect_aois(slide()))
+    q_top = a["question"].rects[0][1]
+    # text baseline at 380, ~1 line (about 25 px) high: the box starts half a line above it, below the toolbar top
+    assert 335 < q_top < 360
