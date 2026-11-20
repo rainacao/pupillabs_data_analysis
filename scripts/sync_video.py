@@ -107,17 +107,27 @@ def screen_content_size(video: Path, samples: int = 5) -> tuple[int, int]:
     return w, int(np.flatnonzero(row_max > BLACK_LEVEL)[-1]) + 1
 
 
-def screen_frames(video: Path, start_s: float, n: int, size: tuple[int, int], content: tuple[int, int]) -> np.ndarray:
-    """`n` frames of the screen recording at 60 fps from `start_s`, cropped to `content`, resized to `size`."""
-    w, h = size
-    vf = f"fps={FPS},crop={content[0]}:{content[1]}:0:0,scale={w}:{h}"
-    cmd = ["ffmpeg", "-v", "error", "-ss", f"{max(start_s, 0):.4f}", "-i", str(video), "-an", "-vf", vf]
-    cmd += ["-frames:v", str(n), "-pix_fmt", "bgr24", "-f", "rawvideo", "-"]
-    raw = subprocess.run(cmd, capture_output=True, check=True).stdout
-    frames = np.frombuffer(raw, np.uint8).reshape(-1, h, w, 3)
-    if len(frames) < n:  # past the end of the recording: pad with black
-        frames = np.concatenate([frames, np.zeros((n - len(frames), h, w, 3), np.uint8)])
-    return frames
+class ScreenFrames:
+    """Screen-recording frames at 60 fps from `start_s`, cropped to `content`, resized to `size`, streamed from
+    ffmpeg one at a time (`next()`; black past the end of the recording). Holds one frame in memory."""
+
+    def __init__(self, video: Path, start_s: float, n: int, size: tuple[int, int], content: tuple[int, int]):
+        self.w, self.h = size
+        vf = f"fps={FPS},crop={content[0]}:{content[1]}:0:0,scale={self.w}:{self.h}"
+        cmd = ["ffmpeg", "-v", "error", "-ss", f"{max(start_s, 0):.4f}", "-i", str(video), "-an", "-vf", vf]
+        cmd += ["-frames:v", str(n), "-pix_fmt", "bgr24", "-f", "rawvideo", "-"]
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+
+    def next(self) -> np.ndarray:
+        assert self.proc.stdout is not None
+        buf = self.proc.stdout.read(self.w * self.h * 3)
+        if len(buf) < self.w * self.h * 3:
+            return np.zeros((self.h, self.w, 3), np.uint8)
+        return np.frombuffer(buf, np.uint8).reshape(self.h, self.w, 3).copy()
+
+    def close(self) -> None:
+        self.proc.kill()
+        self.proc.wait()
 
 
 def draw_screen_gaze(img, xs: np.ndarray, ys: np.ndarray) -> None:
@@ -127,22 +137,34 @@ def draw_screen_gaze(img, xs: np.ndarray, ys: np.ndarray) -> None:
     cv2.circle(img, (int(xs.mean()), int(ys.mean())), 14, (0, 0, 255), 2)
 
 
-def world_frames(rec: Path, frame_idx: np.ndarray) -> dict[int, np.ndarray]:
-    """The world-video frames with Player index in `frame_idx`, read sequentially (seeking is unreliable)."""
-    video_frame = load_frame_lookup(rec).video_frame.to_numpy()
-    wanted = {int(video_frame[i]): int(i) for i in np.unique(frame_idx) if video_frame[i] >= 0}
-    out = {}
-    cap = cv2.VideoCapture(str(rec / "world.mp4"))
-    try:
-        for v in range(max(wanted) + 1):
-            ok = cap.grab()
-            if not ok:
-                break
-            if v in wanted:
-                out[wanted[v]] = cap.retrieve()[1]
-    finally:
-        cap.release()
-    return out
+class WorldFrames:
+    """World-video frames by Player index, read sequentially (seeking is unreliable). `get` must be called with
+    non-decreasing indices; only the latest frame is kept in memory."""
+
+    def __init__(self, rec: Path):
+        self.video_frame = load_frame_lookup(rec).video_frame.to_numpy()
+        self.cap = cv2.VideoCapture(str(rec / "world.mp4"))
+        self.v = -1  # last video frame grabbed
+        self.key: int | None = None
+        self.frame: np.ndarray | None = None
+
+    def get(self, idx: int) -> np.ndarray | None:
+        if idx == self.key:
+            return self.frame
+        target = int(self.video_frame[idx])
+        self.key, self.frame = idx, None
+        if target < 0 or target < self.v:
+            return None
+        while self.v < target:
+            if not self.cap.grab():
+                return None
+            self.v += 1
+        ok, img = self.cap.retrieve()
+        self.frame = img if ok else None
+        return self.frame
+
+    def close(self) -> None:
+        self.cap.release()
 
 
 def pupil_series(pupil: pd.DataFrame, row: pd.Series) -> pd.DataFrame:
@@ -386,8 +408,8 @@ def main() -> None:
     gaze_note = f"{args.gaze} gaze" + ("" if args.no_gaze_correction else ", offset-corrected")
     gaze_note += " + cross drift" if drift_on else ""
     by_frame = {f: (g.x.to_numpy(), g.y.to_numpy()) for f, g in gaze[gaze.frame.isin(w_idx)].groupby("frame")}
-    print(f"reading {len(np.unique(w_idx))} world frames ...")
-    world = world_frames(rec, w_idx)
+    print(f"streaming {len(np.unique(w_idx))} world frames ...")
+    world = WorldFrames(rec)
 
     screen_video = pdir / f"{pid}_screen.mov"
     content_wh = screen_content_size(screen_video)
@@ -424,8 +446,8 @@ def main() -> None:
                                          aoi_bins.map(group).value_counts(normalize=True).head(5).items()))  # fmt: skip
     else:
         print(f"no AOIs (needs {aois_path.name} from aoi_dwell.py and gaze on the screen panel)")
-    print("reading screen recording ...")
-    screen = screen_frames(screen_video, t_start - world_lag + screen_off, len(T), (screen_w, TOP_H), content_wh)
+    print("streaming the screen recording ...")
+    screen = ScreenFrames(screen_video, t_start - world_lag + screen_off, len(T), (screen_w, TOP_H), content_wh)
 
     width = 1280 + screen_w
     pupil = load_pupil_diameter(rec, min_confidence=args.min_confidence, measure="2d")
@@ -448,7 +470,7 @@ def main() -> None:
             cur_aoi = None
             if aoi_bins is not None and 0 <= r < aoi_t[-1] + BIN_S:
                 cur_aoi = aoi_bins.iloc[min(int(r // BIN_S), len(aoi_bins) - 1)]
-            wf = world.get(int(w_idx[i]))
+            wf = world.get(int(w_idx[i]))  # w_idx does not decrease
             wf = wf.copy() if wf is not None else np.full((720, 1280, 3), 128, np.uint8)
             if int(w_idx[i]) in by_frame:
                 draw_gaze(wf, *by_frame[int(w_idx[i])])
@@ -459,7 +481,7 @@ def main() -> None:
                 put(wf, f"#{f.id}", (c[0] + 38, c[1] - 20), 0.7, (0, 230, 255))
             draw_fixation_list(wf, fixations, t, row.task_start)
             frame[:TOP_H, :1280] = wf
-            sf = screen[i].copy()
+            sf = screen.next()
             # AOI boxes while the screen panel (delayed by the world lag) shows this chart
             if aois and row.task_start <= t - world_lag < row.task_end:
                 draw_aois(sf, aois, screen_scale, highlight=cur_aoi, labels=True)
@@ -520,6 +542,8 @@ def main() -> None:
             writer.write(frame)
     finally:
         writer.release()
+        world.close()
+        screen.close()
     print(f"wrote {out} ({len(T)} frames, {len(T) / FPS:.1f} s)")
 
     sync_params_path = pdir / f"{pid}_sync_params.json"
