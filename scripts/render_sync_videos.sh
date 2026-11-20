@@ -12,7 +12,7 @@ set -uo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 export VIRTUAL_ENV=
 out_dir="${OUT_DIR:-videos_aoi}"
-jobs="${JOBS:-3}"
+jobs="${JOBS:-2}"
 for pid in "$@"; do
   pdir="recordings/$pid"
   mkdir -p "$pdir/$out_dir/logs"

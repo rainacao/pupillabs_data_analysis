@@ -371,6 +371,42 @@ which cut the bottom 18 rows of the content.
 - Open question: correct the drift with the answer clicks (15–16 per participant), assuming people look at what
   they click? This needs held-out validation.
 
+### Per-task drift correction from the fixation cross (`pupil_analysis.drift`; default, `--no-drift-correction` off)
+
+Method:
+- Each chart is preceded by a 5 s fixation cross.
+- The cross is detected in each world frame, from 1 s after cross onset to the end:
+  - it is a dark plus, found with a black-hat filter plus a shape test;
+  - the search is tracked backwards from the cross's position seen through a chart frame 0.5 s into the chart.
+- The per-task offset is the median of (validation-corrected gaze − cross), in normalized world coordinates.
+- It is subtracted from the gaze from the cross onset to the chart's end, both on the screen panel and on the
+  world-camera panel of the videos.
+- Output: `<pid>_drift_offsets.csv`. `<pid>_gaze_screen.csv` keeps the uncorrected `sx_nodrift`/`sy_nodrift`.
+
+Why not register the cross slide to the screen recording: on p6 that registration slid sideways by about 40 world px.
+A grey slide only has the browser bar and the bezel to align on.
+
+Results (2026-11-19). The answer-click error is independent of the crosses, so it serves as the validation:
+
+| pid | click error, validation correction only | + cross drift | offset median (world px) | gaze spread on cross |
+|---|---|---|---|---|
+| p2 | 675 px | 687 px | 72 | 61 px |
+| p3 | 214 px | 386 px | 53 (max 409) | 16 px |
+| p4 | 95 px | 19 px (33% on the chosen option) | 16 | 8 px |
+| p5 | 608 px | 264 px | 49 | 14 px |
+| p6 | 465 px | 176 px | 68 | 28 px |
+
+- It helps p4, p5 and p6. On p6 area/range, the corrected gaze sits on the cross and is level with the options at
+  the click.
+- p2: the gaze scatters widely on the crosses (spread up to 136 px per task), so the offsets are noise.
+- p3:
+  - In 3 tasks the gaze during the cross is far from the monitor, while the cross detection is right (checked on
+    stackarea/trends). That is eye-tracking failure, or p3 not looking.
+  - Even p3's clean tasks (offset about +45 px up, spread about 14 px) get worse at the clicks. p3's error at screen
+    centre does not carry over to the options on the left.
+- Undecided: gate the correction per task (offset size, spread) and/or per participant (only where the click check
+  improves).
+
 Not yet done: annotation strokes (canvas coordinates) mapped into screen px, so that gaze and strokes can be compared.
 
 ## Areas of interest (`scripts/aoi_dwell.py`, `pupil_analysis/aoi.py`)
