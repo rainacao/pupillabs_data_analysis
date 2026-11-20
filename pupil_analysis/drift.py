@@ -16,6 +16,16 @@ same space as the validation-offset correction in `pupil_analysis.gaze`, so it a
 world camera as well as to the gaze mapped onto the screen. The input gaze is already corrected at the Pupil
 Capture validations; the cross offset is the residual after that correction, so applying it replaces the
 validation correction within each task window.
+
+Two guards decide where the offset is applied (`guard_offsets`, `participant_gate`; the decision and its reason are
+kept per task in the `applied` and `reason` columns of `<pid>_drift_offsets.csv`):
+
+- per task: an offset more than MAX_DEV_PX from the participant's median offset is a tracking failure or a look
+  away during the cross (p3: gaze off the monitor while the cross is on screen), not drift; that task is not
+  corrected.
+- per participant: if the corrected gaze is not closer to the chosen option at the answer clicks (check D, which
+  does not use the crosses) than the uncorrected gaze, the participant's error is not a uniform shift that the
+  cross measures, and no task is corrected.
 """
 
 import cv2
@@ -31,6 +41,9 @@ CROSS_TRACK_PX = 30  # hand-set: search radius around the cross found in the nei
 CROSS_TRACK_GAP = 10  # frames: a detection this many frames away still seeds the search
 CROSS_CONTRAST = 25  # hand-set: black-hat contrast of the cross against the grey slide (as aoi.LINE_CONTRAST)
 CROSS_SIZE_PX = (5, 45)  # hand-set: accepted width/height of the cross's bounding box, world px
+# hand-set from p2-p6 (SPEC.md): the 3 failed p3 crosses are 282-408 px from p3's median offset, every other task
+# <= 146 px from its participant's; any value in between gives the same decisions
+MAX_DEV_PX = 200
 
 
 def is_plus(mask: np.ndarray) -> bool:
@@ -178,16 +191,49 @@ def cross_offsets(gaze: pd.DataFrame, windows: pd.DataFrame, positions: pd.DataF
     return pd.DataFrame(rows)
 
 
+def guard_offsets(off: pd.DataFrame, max_dev_px: float = MAX_DEV_PX) -> pd.DataFrame:
+    """Per-task guard. Adds the participant's median offset (`median_dx_px`, `median_dy_px`, over the tasks with an
+    offset), each task's distance from it (`dev_px`), `applied` (bool) and `reason`."""
+    out = off.copy()
+    mx, my = out.dx_px.median(), out.dy_px.median()
+    out["median_dx_px"], out["median_dy_px"] = mx, my
+    out["dev_px"] = np.hypot(out.dx_px - mx, out.dy_px - my)
+    has = out.dx.notna()
+    far = has & (out.dev_px > max_dev_px)
+    out["applied"] = has & ~far
+    out["reason"] = "applied"
+    out.loc[~has, "reason"] = f"not applied: fewer than {MIN_SAMPLES} gaze samples on frames with the cross found"
+    out.loc[far, "reason"] = [f"not applied: offset {d:.0f} px from the participant's median offset "
+                              f"(> {max_dev_px:.0f}; tracking failure or look away)" for d in out.dev_px[far]]  # fmt: skip
+    return out
+
+
+def participant_gate(off: pd.DataFrame, click_before_px: float, click_after_px: float) -> tuple[pd.DataFrame, bool]:
+    """Per-participant guard: keep the correction only if it lowers the median answer-click distance (check D).
+    Returns the offsets (all `applied` False, with the reason, when it does not) and whether it is kept."""
+    keep = bool(click_after_px < click_before_px)
+    out = off.copy()
+    if not keep:
+        why = (f"not applied: participant gate (answer-click median {click_before_px:.0f} px without the correction, "
+               f"{click_after_px:.0f} px with it)")  # fmt: skip
+        out.loc[out.applied, "reason"] = why
+        out["applied"] = False
+    return out, keep
+
+
 def apply_offsets(df: pd.DataFrame, offsets: pd.DataFrame, t_col: str = "timestamp") -> pd.DataFrame:
     """Subtract each task's cross offset from `x`, `y` for samples in [cross_start, chart_end).
 
-    Samples outside every task window, or in a task without an offset, are unchanged. Adds `drift_dx`,
-    `drift_dy` (the offset applied; 0 where none).
+    Samples outside every task window, or in a task without an offset or with `applied` False (when the column
+    exists), are unchanged. Adds `drift_dx`, `drift_dy` (the offset applied; 0 where none).
     """
     out = df.copy()
     t = df[t_col].to_numpy()
     ddx, ddy = np.zeros(len(df)), np.zeros(len(df))
-    for o in offsets.dropna(subset=["dx", "dy"]).to_dict("records"):
+    use = offsets.dropna(subset=["dx", "dy"])
+    if "applied" in use:
+        use = use[use.applied.astype(bool)]
+    for o in use.to_dict("records"):
         sel = (t >= o["cross_start"]) & (t < o["chart_end"])
         ddx[sel], ddy[sel] = o["dx"], o["dy"]
     out["x"] = df.x - ddx

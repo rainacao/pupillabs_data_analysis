@@ -404,8 +404,19 @@ Results (2026-11-19). The answer-click error is independent of the crosses, so i
     stackarea/trends). That is eye-tracking failure, or p3 not looking.
   - Even p3's clean tasks (offset about +45 px up, spread about 14 px) get worse at the clicks. p3's error at screen
     centre does not carry over to the options on the left.
-- Undecided: gate the correction per task (offset size, spread) and/or per participant (only where the click check
-  improves).
+
+Guards (2026-11-20; `guard_offsets`, `participant_gate`). Every decision is recorded per task in the `applied` and
+`reason` columns of `<pid>_drift_offsets.csv`. `scripts/drift_summary.py <pids>` collects them into
+`recordings/drift_correction_summary.md` (rules, per-participant decision, skipped tasks) and `.csv` (every task).
+- Per task: an offset more than `MAX_DEV_PX` = 200 world px from the participant's median offset is not applied.
+  - This is hand-set. On p2–p6, p3's 3 failed crosses sit 282–408 px from p3's median, and every other task is
+    ≤ 146 px from its own participant's median, so any limit in between gives the same decisions.
+- Per participant: the correction is kept only if it lowers the median answer-click distance. Otherwise the whole
+  participant falls back to the validation-corrected gaze (`--no-participant-gate` to override).
+- Rejected: a gaze-spread guard. High-spread tasks still improved at the clicks (p6 stackarea/extremum: spread
+  79 px, click 639 → 27 px), and every limit tried (40–80 px) raised p2's or p6's click error.
+- Caveat: the guards were chosen by looking at check D, so check D no longer tests the guarded correction
+  independently.
 
 Not yet done: annotation strokes (canvas coordinates) mapped into screen px, so that gaze and strokes can be compared.
 

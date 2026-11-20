@@ -6,10 +6,13 @@ import pandas as pd
 
 from pupil_analysis.drift import (
     CROSS_SETTLE_S,
+    MAX_DEV_PX,
     MIN_SAMPLES,
     apply_offsets,
     cross_offsets,
     find_cross,
+    guard_offsets,
+    participant_gate,
     screen_to_world_norm,
     track_cross,
 )
@@ -99,3 +102,33 @@ def test_track_cross_follows_a_moving_cross_beyond_the_search_radius():
     found = track_cross(frames, (xs[-1], 360))
     assert sorted(found) == list(range(15))
     assert abs(found[0][0] - (xs[0] + 0.5)) < 1.5
+
+
+def offsets_table(dx_px, w=1280, h=720):
+    """One task per offset (world px; NaN = not measured), back to back in time."""
+    dx_px = np.asarray(dx_px, float)
+    n = len(dx_px)
+    return pd.DataFrame({"block": "area", "task": [f"t{i}" for i in range(n)], "cross_start": 30.0 * np.arange(n),
+                         "chart_end": 30.0 * np.arange(n) + 20, "dx": dx_px / w, "dy": 0.0, "dx_px": dx_px,
+                         "dy_px": 0.0})  # fmt: skip
+
+
+def test_guard_skips_offsets_far_from_the_participant_median():
+    off = guard_offsets(offsets_table([10, 20, 30, 40, 30 + MAX_DEV_PX + 50, np.nan]))
+    assert off.applied.tolist() == [True, True, True, True, False, False]
+    assert off.median_dx_px.iloc[0] == 30
+    assert off.reason.iloc[4].startswith("not applied: offset") and off.reason.iloc[5].startswith("not applied: fewer")
+    g = pd.DataFrame({"timestamp": [5.0, 125.0], "x": 0.5, "y": 0.5})  # in task t0 (applied), t4 (skipped)
+    out = apply_offsets(g, off)
+    np.testing.assert_allclose(out.x, [0.5 - 10 / 1280, 0.5])
+
+
+def test_participant_gate_turns_everything_off_unless_the_click_check_improves():
+    off = guard_offsets(offsets_table([10, 20, 30]))
+    kept, keep = participant_gate(off, click_before_px=100, click_after_px=50)
+    assert keep and kept.applied.all()
+    dropped, keep = participant_gate(off, click_before_px=100, click_after_px=100)
+    assert not keep and not dropped.applied.any()
+    assert dropped.reason.str.contains("participant gate").all()
+    g = pd.DataFrame({"timestamp": [5.0], "x": 0.5, "y": 0.5})
+    np.testing.assert_allclose(apply_offsets(g, dropped).x, [0.5])

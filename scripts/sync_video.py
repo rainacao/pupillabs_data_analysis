@@ -402,9 +402,12 @@ def main() -> None:
     if drift_on:
         drift = pd.read_csv(drift_path)
         d = drift[(drift.block == args.block) & (drift.task == args.task)]
+        applied = bool(len(d)) and bool(d.applied.iloc[0]) if "applied" in d else bool(len(d)) and d.dx.notna().all()
         if len(d) and d.dx.notna().all():
-            print(f"cross drift correction: {d.dx_px.iloc[0]:+.0f}, {d.dy_px.iloc[0]:+.0f} world px (+y = up)")
+            print(f"cross drift: {d.dx_px.iloc[0]:+.0f}, {d.dy_px.iloc[0]:+.0f} world px (+y = up); "
+                  + (d.reason.iloc[0] if "reason" in d else "applied"))  # fmt: skip
         gaze = apply_offsets(gaze, drift)
+        drift_on = applied
     gaze_note = f"{args.gaze} gaze" + ("" if args.no_gaze_correction else ", offset-corrected")
     gaze_note += " + cross drift" if drift_on else ""
     by_frame = {f: (g.x.to_numpy(), g.y.to_numpy()) for f, g in gaze[gaze.frame.isin(w_idx)].groupby("frame")}

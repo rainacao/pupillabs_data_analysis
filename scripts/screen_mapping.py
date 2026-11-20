@@ -41,7 +41,16 @@ import numpy as np
 import pandas as pd
 from sync_video import screen_content_size
 
-from pupil_analysis.drift import CROSS_SETTLE_S, MIN_SAMPLES, apply_offsets, cross_offsets, cross_positions
+from pupil_analysis.drift import (
+    CROSS_SETTLE_S,
+    MAX_DEV_PX,
+    MIN_SAMPLES,
+    apply_offsets,
+    cross_offsets,
+    cross_positions,
+    guard_offsets,
+    participant_gate,
+)
 from pupil_analysis.gaze import correct_gaze, validation_offsets
 from pupil_analysis.io import load_frame_lookup, load_gaze, load_pldata, timestamps_to_frames
 from pupil_analysis.provenance import write_record
@@ -337,8 +346,13 @@ def main() -> None:
     ap.add_argument("--slides", choices=["graph", "all"], default="graph",
                     help="content method: register only the chart slides (default; where the AOIs are) or every "
                          "frame of the study (also fixation crosses and validations, for checks A and B)")  # fmt: skip
-    ap.add_argument("--no-drift-correction", action="store_true",
-                    help="content method: do not correct each task's gaze with the offset at its fixation cross")  # fmt: skip
+    ap.add_argument(
+        "--no-drift-correction",
+        action="store_true",
+        help="content method: do not correct each task's gaze with the offset at its fixation cross",
+    )
+    ap.add_argument("--no-participant-gate", action="store_true",
+                    help="keep the cross correction even if it does not lower the answer-click error (check D)")  # fmt: skip
     ap.add_argument(
         "--min-confidence",
         type=float,
@@ -402,15 +416,17 @@ def main() -> None:
         targets = targets.assign(guess_x=[g[0] for g in guesses], guess_y=[g[1] for g in guesses])
         print("finding the fixation cross in the world video ...")
         positions = cross_positions(rec / "world.mp4", lookup.video_frame.to_numpy(), ts, targets, K, D)
-        drift = cross_offsets(gaze_c, targets, positions, K, D)
-        drift.to_csv(pdir / f"{pid}_drift_offsets.csv", index=False)
+        drift = guard_offsets(cross_offsets(gaze_c, targets, positions, K, D))
         ok = drift.dropna(subset=["dx"])
         print(f"drift correction: {len(ok)}/{len(drift)} tasks; offset (world px, +y up) median "
               f"dx {ok.dx_px.median():+.1f}, dy {ok.dy_px.median():+.1f}, |offset| median "
               f"{np.hypot(ok.dx_px, ok.dy_px).median():.1f}, max {np.hypot(ok.dx_px, ok.dy_px).max():.1f}; "
               f"spread median {ok.spread_px.median():.1f} px")  # fmt: skip
+        for r in drift[~drift.applied].to_dict("records"):
+            print(f"  {r['block']}/{r['task']}: {r['reason']}")
         drift_info = {"file": pdir / f"{pid}_drift_offsets.csv", "cross_frames_found": len(positions),
-                      "tasks": len(drift), "corrected": len(ok), "settle_s": CROSS_SETTLE_S, "min_samples": MIN_SAMPLES,
+                      "tasks": len(drift), "measured": len(ok), "settle_s": CROSS_SETTLE_S, "min_samples": MIN_SAMPLES,
+                      "max_dev_px": MAX_DEV_PX,
                       "median_offset_world_px": [round(float(ok.dx_px.median()), 1), round(float(ok.dy_px.median()), 1)],
                       "how": "per task: median (validation-corrected gaze - fixation cross) over the cross after "
                              "settle_s, normalized world coordinates; the cross is detected in each world frame (dark "
@@ -420,9 +436,6 @@ def main() -> None:
     gs = map_points(apply_offsets(gaze_c, drift), homs, K, D) if drift is not None else gs0.copy()
     gs["sx_nodrift"], gs["sy_nodrift"] = gs0.sx, gs0.sy
     gs = gs.rename(columns={"x": "x_norm", "y": "y_norm"})
-    out_cols = ["timestamp", "frame", "confidence", "x_norm", "y_norm", "sx", "sy", "sx_nodrift", "sy_nodrift",
-                "n_tags", "tags"]  # fmt: skip
-    gs[out_cols].to_csv(pdir / f"{pid}_gaze_screen.csv", index=False)
     print(f"gaze: {gs.sx.notna().mean():.1%} of {len(gs)} samples mapped")
     charts = timeline[timeline.event == "graph"]
     in_chart = np.zeros(len(gs), bool)
@@ -503,6 +516,18 @@ def main() -> None:
             cl.to_csv(pdir / f"{pid}_screen_mapping_clicks.csv", index=False)
             summary["answer_click"] = summary_d
             summary["answer_click_nodrift"] = summary_d0
+            if drift is not None and drift.applied.any() and not args.no_participant_gate:
+                drift, kept = participant_gate(drift, summary_d0["median_dist_px"], summary_d["median_dist_px"])
+                if not kept:  # back to the validation-corrected gaze for the whole participant
+                    gs["sx"], gs["sy"] = gs.sx_nodrift, gs.sy_nodrift
+                    gs["x_norm"], gs["y_norm"] = gs0.x, gs0.y
+                    summary["answer_click_cross_corrected"] = summary_d
+                    summary["answer_click"] = summary_d0
+                print(f"participant gate: cross correction {'kept' if kept else 'NOT kept'} (answer-click median "
+                      f"{summary_d0['median_dist_px']} px without, {summary_d['median_dist_px']} px with)")  # fmt: skip
+                assert drift_info is not None
+                drift_info["participant_gate"] = {"kept": kept, "click_median_px_without": summary_d0["median_dist_px"],
+                                                  "click_median_px_with": summary_d["median_dist_px"]}  # fmt: skip
             print(
                 "answer_click (validation-corrected only)",
                 {k: summary_d0[k] for k in ("n", "on_chosen_option", "median_dist_px")},
@@ -513,6 +538,14 @@ def main() -> None:
             )
     else:
         print(f"no {aois_path.name}: skipping the answer-click check (run scripts/aoi_dwell.py first)")
+
+    if drift is not None:
+        drift.to_csv(pdir / f"{pid}_drift_offsets.csv", index=False)
+        assert drift_info is not None
+        drift_info["applied"] = int(drift.applied.sum())
+    out_cols = ["timestamp", "frame", "confidence", "x_norm", "y_norm", "sx", "sy", "sx_nodrift", "sy_nodrift",
+                "n_tags", "tags"]  # fmt: skip
+    gs[out_cols].to_csv(pdir / f"{pid}_gaze_screen.csv", index=False)
 
     # check C: content registration vs tags, on frames where both exist (p1)
     if reg is not None and tag_homs is not None and len(tag_homs):
