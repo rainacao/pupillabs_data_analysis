@@ -1,5 +1,6 @@
-"""One row per chart trial: completion time, marks, answer correctness and the NASA-TLX ratings that followed."""
+"""One row per chart trial: completion time, marks, answer correctness, eye events and the NASA-TLX ratings."""
 
+import numpy as np
 import pandas as pd
 
 TLX = ["tlx_mental_demand", "tlx_physical_demand", "tlx_temporal_demand", "tlx_performance", "tlx_effort",
@@ -41,6 +42,16 @@ def trials_table(timeline: pd.DataFrame, participant: str) -> pd.DataFrame:
             | ratings.to_dict()
         )
     return pd.DataFrame(rows)
+
+
+def count_starts(starts, t0: np.ndarray, t1: np.ndarray, covered: tuple[float, float] | None = None) -> np.ndarray:
+    """Number of events starting in each window [t0, t1) (Pupil s). Windows not fully inside `covered` (the time
+    range the event detector ran over) get NaN."""
+    st = np.sort(np.asarray(starts, float))
+    n = (np.searchsorted(st, t1, side="left") - np.searchsorted(st, t0, side="left")).astype(float)
+    if covered is not None:
+        n[(t0 < covered[0]) | (t1 > covered[1])] = np.nan
+    return n
 
 
 def trials_filename(pid: str) -> str:

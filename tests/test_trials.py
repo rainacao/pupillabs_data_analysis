@@ -3,7 +3,7 @@
 import numpy as np
 import pandas as pd
 
-from pupil_analysis.trials import TLX, trials_filename, trials_table
+from pupil_analysis.trials import TLX, count_starts, trials_filename, trials_table
 
 
 def timeline() -> pd.DataFrame:
@@ -31,3 +31,9 @@ def test_trials_table():
 
 def test_trials_filename():
     assert trials_filename("p3") == "P03_trials.csv" and trials_filename("p12") == "P12_trials.csv"
+
+
+def test_count_starts_by_window_and_coverage():
+    t0, t1 = np.array([0.0, 10.0, 20.0]), np.array([10.0, 20.0, 30.0])
+    n = count_starts([1.0, 9.99, 10.0, 25.0, 31.0], t0, t1, covered=(0.0, 25.0))
+    assert n[0] == 2 and n[1] == 1 and np.isnan(n[2])  # [0,10) has 2; [10,20) has 1; [20,30) not covered

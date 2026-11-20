@@ -143,7 +143,28 @@ stackarea's relative tasks, which the pupil analysis drops). Columns:
 - `completion_time_s`: chart shown → answer submitted;
 - `n_marks`: annotation strokes drawn; `n_marks_erased`: those later erased;
 - `answer`, `correct_answer`, `is_correct`;
+- eye events starting while the chart was shown (chart shown → submitted):
+  - `n_blinks`: Pupil Player's blink detector (export `blinks.csv`);
+  - `n_fixations`: Player's fixation detector (export `fixations.csv`; dispersion 1.01°, 140–300 ms);
+  - `n_saccades`: velocity-based saccades (`pupil_analysis.saccades`, Engbert & Kliegl) detected on each eye's
+    pye3d rotation over the chart window, kept when both eyes show one.
+  - A chart outside the export's time range gets NaN (none on p2–p6).
+- `frac_gaze_conf85`: fraction of Player gaze during the chart at confidence ≥ 0.85 (the fixation detector's floor);
 - the six TLX ratings from the TLX slide after that chart (performance-scale direction: see above).
+
+Eye-event rates over all charts (per s):
+
+| | blinks | fixations | saccades | gaze conf ≥ 0.85 |
+|---|---|---|---|---|
+| P02 | 0.28 | 2.10 | 0.93 | 76% |
+| P03 | 0.38 | 0.71 | 0.65 | 81% (Player gaze calibration poor, see p3 notes) |
+| P04 | 0.05 | 3.07 | 1.63 | 99% |
+| P05 | 0.13 | 2.46 | 1.06 | 91% |
+| P06 | 0.08 | 0.44 | 0.33 | 60% |
+
+P03's and P06's fixation and saccade counts are undercounts from tracking quality, not behaviour.
+Blink-detector thresholds were set per participant in Player (onset 0.45–0.5, offset 0.15–0.4), so blink counts
+are not strictly comparable across participants.
 
 p3 and p6 have 0 marks: every drawing in their reVISit exports has no elements.
 
