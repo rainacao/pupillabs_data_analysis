@@ -41,6 +41,7 @@ import numpy as np
 import pandas as pd
 from sync_video import screen_content_size
 
+from pupil_analysis.drift import CROSS_SETTLE_S, MIN_SAMPLES, apply_offsets, cross_offsets, cross_positions
 from pupil_analysis.gaze import correct_gaze, validation_offsets
 from pupil_analysis.io import load_frame_lookup, load_gaze, load_pldata, timestamps_to_frames
 from pupil_analysis.provenance import write_record
@@ -62,6 +63,7 @@ from pupil_analysis.surface import (
 
 MIN_TAGS = 2
 MIN_ECC = 0.0  # content registration: accepted ECC correlation (set from the p1 comparison with tags)
+GUESS_AFTER_S = 0.5  # drift correction: chart frame used to predict where the cross was (hand-set)
 CLICK_WINDOW_S = 0.3  # check D: gaze window before an answer click (hand-set)
 DISPLAY_MIN_TAGS = 3  # frames used to locate the display corners
 
@@ -85,6 +87,55 @@ def dark_blob_centre(g: np.ndarray, thresh: int = 60, min_area: int = 50, top: i
         return None
     k = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
     return (float(cent[k][0]), float(cent[k][1])) if stats[k, cv2.CC_STAT_AREA] >= min_area else None
+
+
+def cross_targets(timeline: pd.DataFrame, video: Path, screen_wh, screen_off: float) -> pd.DataFrame:
+    """The fixation cross before each chart: its screen position and the task window it corrects.
+
+    The cross is the largest dark blob in the screen frame 1 s after the cross onset, below the menu/tool bars.
+    Columns: block, task, cross_start, cross_end, chart_start, chart_end (Pupil s), target_x, target_y (screen px).
+    """
+    ev = timeline[timeline.in_recording.astype(str).eq("True")]
+    charts = ev[ev.event == "graph"]
+    rows = []
+    for c in ev[ev.event == "fixation_cross"].itertuples():
+        chart = charts[(charts.block == c.block) & (charts.task == c.task) & (charts.start_pupil_s >= c.start_pupil_s)]
+        g0 = screen_gray(video, c.start_pupil_s + screen_off + 1.0, 0.1, 10, screen_wh)[0]
+        cent = dark_blob_centre(g0, thresh=40, top=150)
+        if cent is None or chart.empty:
+            continue
+        rows.append({"block": c.block, "task": c.task, "cross_start": c.start_pupil_s, "cross_end": c.end_pupil_s,
+                     "chart_start": chart.start_pupil_s.iloc[0], "chart_end": chart.end_pupil_s.iloc[0],
+                     "target_x": cent[0] * 2, "target_y": cent[1] * 2})  # fmt: skip
+    return pd.DataFrame(rows)
+
+
+def click_check(timeline: pd.DataFrame, gs: pd.DataFrame, aois: pd.DataFrame, x: str = "sx", y: str = "sy"):
+    """Check D: per answer click, the median mapped gaze over CLICK_WINDOW_S before it vs the chosen option's box.
+
+    The click time is reVISit's answer_select (between mousedown and mouseup, SPEC.md).
+    """
+    rows = []
+    for e in timeline[timeline.event == "answer_select"].itertuples():
+        box = aois[(aois.block == e.block) & (aois.task == e.task) & aois.chosen.astype(str).eq("True")]
+        g = gs[(gs.timestamp >= e.start_pupil_s - CLICK_WINDOW_S) & (gs.timestamp <= e.start_pupil_s)]
+        g = g.dropna(subset=[x])
+        if box.empty or len(g) < 5:
+            continue
+        x0, y0, x1, y1 = box.iloc[0][["x0", "y0", "x1", "y1"]].astype(float)
+        gx, gy = float(g[x].median()), float(g[y].median())
+        dx, dy = max(x0 - gx, 0.0, gx - x1), max(y0 - gy, 0.0, gy - y1)
+        rows.append({"block": e.block, "task": e.task, "n": len(g), "gaze_x": gx, "gaze_y": gy,
+                     "option_box": [x0, y0, x1, y1], "dist_px": float(np.hypot(dx, dy))})  # fmt: skip
+    cl = pd.DataFrame(rows)
+    summary = {}
+    if len(cl):
+        summary = {"n": len(cl), "on_chosen_option": round(float((cl.dist_px == 0).mean()), 3),
+                   "median_dist_px": round(float(cl.dist_px.median()), 1),
+                   "max_dist_px": round(float(cl.dist_px.max()), 1), "window_s": CLICK_WINDOW_S,
+                   "how": "median mapped gaze over the window before the click; distance to the chosen option's "
+                          "band (0 = inside)"}  # fmt: skip
+    return cl, summary
 
 
 def tag_homographies(pdir: Path, rec: Path, timeline: pd.DataFrame, K: np.ndarray, D: np.ndarray, screen_wh,
@@ -286,6 +337,8 @@ def main() -> None:
     ap.add_argument("--slides", choices=["graph", "all"], default="graph",
                     help="content method: register only the chart slides (default; where the AOIs are) or every "
                          "frame of the study (also fixation crosses and validations, for checks A and B)")  # fmt: skip
+    ap.add_argument("--no-drift-correction", action="store_true",
+                    help="content method: do not correct each task's gaze with the offset at its fixation cross")  # fmt: skip
     ap.add_argument(
         "--min-confidence",
         type=float,
@@ -329,9 +382,46 @@ def main() -> None:
     gaze = load_gaze(rec, min_confidence=args.min_confidence, source="recorded")
     offsets = validation_offsets(rec, load_gaze(rec, min_confidence=0.8, source="recorded"))
     gaze_c = correct_gaze(gaze, offsets)
-    gs = map_points(gaze_c, homs, K, D)
+    targets = cross_targets(timeline, video, screen_wh, screen_off)
+    if args.only:
+        block, task = args.only.split("/")
+        targets = targets[(targets.block == block) & (targets.task == task)]
+    drift, drift_info = None, None
+    if args.method == "content" and not args.no_drift_correction:
+        # 5b. per-task drift: find the cross in the world image, measure gaze - cross, subtract it for the task.
+        # The search starts at the cross sent into the world image through a chart frame GUESS_AFTER_S into the
+        # chart (the first chart frames still show the cross: world-camera lag).
+        ts = lookup.timestamp.to_numpy()
+        hom_t = ts[homs.world_index.to_numpy()]
+        guesses = []
+        for w in targets.to_dict("records"):
+            k = np.flatnonzero(hom_t >= w["chart_start"] + GUESS_AFTER_S)
+            H = homs.H.iloc[k[0]] if len(k) and hom_t[k[0]] < w["chart_end"] else None
+            guesses.append(apply_h(np.linalg.inv(H), np.array([[w["target_x"], w["target_y"]]]))[0]
+                           if H is not None else (np.nan, np.nan))  # fmt: skip
+        targets = targets.assign(guess_x=[g[0] for g in guesses], guess_y=[g[1] for g in guesses])
+        print("finding the fixation cross in the world video ...")
+        positions = cross_positions(rec / "world.mp4", lookup.video_frame.to_numpy(), ts, targets, K, D)
+        drift = cross_offsets(gaze_c, targets, positions, K, D)
+        drift.to_csv(pdir / f"{pid}_drift_offsets.csv", index=False)
+        ok = drift.dropna(subset=["dx"])
+        print(f"drift correction: {len(ok)}/{len(drift)} tasks; offset (world px, +y up) median "
+              f"dx {ok.dx_px.median():+.1f}, dy {ok.dy_px.median():+.1f}, |offset| median "
+              f"{np.hypot(ok.dx_px, ok.dy_px).median():.1f}, max {np.hypot(ok.dx_px, ok.dy_px).max():.1f}; "
+              f"spread median {ok.spread_px.median():.1f} px")  # fmt: skip
+        drift_info = {"file": pdir / f"{pid}_drift_offsets.csv", "cross_frames_found": len(positions),
+                      "tasks": len(drift), "corrected": len(ok), "settle_s": CROSS_SETTLE_S, "min_samples": MIN_SAMPLES,
+                      "median_offset_world_px": [round(float(ok.dx_px.median()), 1), round(float(ok.dy_px.median()), 1)],
+                      "how": "per task: median (validation-corrected gaze - fixation cross) over the cross after "
+                             "settle_s, normalized world coordinates; the cross is detected in each world frame (dark "
+                             "plus, tracked backwards from its position through a chart frame); subtracted from the "
+                             "gaze from the cross onset to the chart's end (pupil_analysis.drift)"}  # fmt: skip
+    gs0 = map_points(gaze_c, homs, K, D)  # validation-corrected only
+    gs = map_points(apply_offsets(gaze_c, drift), homs, K, D) if drift is not None else gs0.copy()
+    gs["sx_nodrift"], gs["sy_nodrift"] = gs0.sx, gs0.sy
     gs = gs.rename(columns={"x": "x_norm", "y": "y_norm"})
-    out_cols = ["timestamp", "frame", "confidence", "x_norm", "y_norm", "sx", "sy", "n_tags", "tags"]
+    out_cols = ["timestamp", "frame", "confidence", "x_norm", "y_norm", "sx", "sy", "sx_nodrift", "sy_nodrift",
+                "n_tags", "tags"]  # fmt: skip
     gs[out_cols].to_csv(pdir / f"{pid}_gaze_screen.csv", index=False)
     print(f"gaze: {gs.sx.notna().mean():.1%} of {len(gs)} samples mapped")
     charts = timeline[timeline.event == "graph"]
@@ -370,19 +460,20 @@ def main() -> None:
                            "target_x": g.mx.median(), "target_y": g.my.median(),
                            "mapped_x": g.sx.median(), "mapped_y": g.sy.median()})  # fmt: skip
 
-    # check B: fixation crosses (gaze + geometry)
-    crosses = timeline[(timeline.event == "fixation_cross") & timeline.in_recording]
-    for c in crosses.itertuples():
-        t0 = c.start_pupil_s + screen_off + 1.0
-        g0 = screen_gray(video, t0, 0.1, 10, screen_wh)[0]
-        cent = dark_blob_centre(g0, thresh=40, top=150)  # skip the menu/tool bars
-        sel = gs[(gs.timestamp >= c.start_pupil_s + 1.0) & (gs.timestamp < c.end_pupil_s) & gs.sx.notna()]
-        if cent is None or len(sel) < 20:
+    # check B: fixation crosses (gaze + geometry), before the drift correction (after it, the cross error is ~0 by
+    # construction)
+    for c in targets.to_dict("records"):
+        sel = gs[
+            (gs.timestamp >= c["cross_start"] + CROSS_SETTLE_S)
+            & (gs.timestamp < c["cross_end"])
+            & gs.sx_nodrift.notna()
+        ]
+        if len(sel) < 20:
             continue
-        checks.append({"check": "fixation_cross", "validation": np.nan, "pupil_s": c.start_pupil_s,
-                       "n": len(sel), "tags": sel.tags.mode().iloc[0], "block": c.block, "task": c.task,
-                       "target_x": cent[0] * 2, "target_y": cent[1] * 2,
-                       "mapped_x": sel.sx.median(), "mapped_y": sel.sy.median()})  # fmt: skip
+        checks.append({"check": "fixation_cross", "validation": np.nan, "pupil_s": c["cross_start"],
+                       "n": len(sel), "tags": sel.tags.mode().iloc[0], "block": c["block"], "task": c["task"],
+                       "target_x": c["target_x"], "target_y": c["target_y"],
+                       "mapped_x": sel.sx_nodrift.median(), "mapped_y": sel.sy_nodrift.median()})  # fmt: skip
     ck = pd.DataFrame(checks)
     if ck.empty:
         ck = pd.DataFrame(columns=["check", "target_x", "target_y", "mapped_x", "mapped_y"])
@@ -400,33 +491,26 @@ def main() -> None:
         print(name, summary[str(name)])
 
     # check D: gaze at each answer click vs the chosen option's box (gaze + geometry, during the charts).
-    # Needs <pid>_aois.csv (scripts/aoi_dwell.py measures the boxes without gaze). The click time is reVISit's
-    # answer_select (between mousedown and mouseup, SPEC.md); gaze is taken over the CLICK_WINDOW_S before it.
+    # Needs <pid>_aois.csv (scripts/aoi_dwell.py measures the boxes without gaze). Independent of the crosses, so it
+    # also tests the drift correction: reported before (`_nodrift`) and after.
     aois_path = pdir / f"{pid}_aois.csv"
     if aois_path.exists():
         aois = pd.read_csv(aois_path)
-        rows = []
-        for e in timeline[timeline.event == "answer_select"].itertuples():
-            box = aois[(aois.block == e.block) & (aois.task == e.task) & aois.chosen.astype(str).eq("True")]
-            g = gs[(gs.timestamp >= e.start_pupil_s - CLICK_WINDOW_S) & (gs.timestamp <= e.start_pupil_s)]
-            g = g.dropna(subset=["sx"])
-            if box.empty or len(g) < 5:
-                continue
-            x0, y0, x1, y1 = box.iloc[0][["x0", "y0", "x1", "y1"]].astype(float)
-            gx, gy = float(g.sx.median()), float(g.sy.median())
-            dx, dy = max(x0 - gx, 0.0, gx - x1), max(y0 - gy, 0.0, gy - y1)
-            rows.append({"block": e.block, "task": e.task, "n": len(g), "gaze_x": gx, "gaze_y": gy,
-                         "option_box": [x0, y0, x1, y1], "dist_px": float(np.hypot(dx, dy))})  # fmt: skip
-        if rows:
-            cl = pd.DataFrame(rows)
+        cl, summary_d = click_check(timeline, gs, aois)
+        cl0, summary_d0 = click_check(timeline, gs, aois, "sx_nodrift", "sy_nodrift")
+        if len(cl):
+            cl["dist_px_nodrift"] = cl0.dist_px.to_numpy() if len(cl0) == len(cl) else np.nan
             cl.to_csv(pdir / f"{pid}_screen_mapping_clicks.csv", index=False)
-            summary["answer_click"] = {"n": len(cl), "on_chosen_option": round(float((cl.dist_px == 0).mean()), 3),
-                                       "median_dist_px": round(float(cl.dist_px.median()), 1),
-                                       "max_dist_px": round(float(cl.dist_px.max()), 1),
-                                       "window_s": CLICK_WINDOW_S,
-                                       "how": "median mapped gaze over the window before the click; distance to "
-                                              "the chosen option's band (0 = inside)"}  # fmt: skip
-            print("answer_click", summary["answer_click"])
+            summary["answer_click"] = summary_d
+            summary["answer_click_nodrift"] = summary_d0
+            print(
+                "answer_click (validation-corrected only)",
+                {k: summary_d0[k] for k in ("n", "on_chosen_option", "median_dist_px")},
+            )
+            print(
+                "answer_click (+ drift correction)       ",
+                {k: summary_d[k] for k in ("n", "on_chosen_option", "median_dist_px")},
+            )
     else:
         print(f"no {aois_path.name}: skipping the answer-click check (run scripts/aoi_dwell.py first)")
 
@@ -472,7 +556,10 @@ def main() -> None:
                                   "how": "measured: last row brighter than 16 in 5 sampled frames"},
             "content_registration": content_info,
             "tag_mapping": tag_info,
-            "gaze": {"source": "recorded", "corrected": "validation offsets, interpolated in time",
+            "drift_correction": drift_info,
+            "gaze": {"source": "recorded", "corrected": "validation offsets, interpolated in time"
+                     + ("; then per-task fixation-cross offsets (drift_correction); sx_nodrift/sy_nodrift without"
+                        if drift_info else ""),
                      "min_confidence": args.min_confidence, "min_confidence_for_offsets": 0.8,
                      "mapped_fraction": round(float(gs.sx.notna().mean()), 4),
                      "mapped_fraction_during_charts": round(chart_mapped, 4),

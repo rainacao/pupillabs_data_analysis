@@ -13,8 +13,10 @@ Layout:
   Gaze is Pupil Capture's recorded gaze by default (`--gaze player` for Pupil Player's post-hoc
   mapping). Both are corrected for the offset measured at the Pupil Capture validations,
   interpolated in time (see `pupil_analysis.gaze`); `--no-gaze-correction` turns that off.
+  With `<pid>_drift_offsets.csv` (from `scripts/screen_mapping.py`), the recorded gaze is also corrected per task
+  by the offset measured at the task's fixation cross (`pupil_analysis.drift`), as on the screen panel.
   Fixations come from the newest Pupil Player export (`exports/*/fixations.csv`). They were detected
-  on Player's gaze, so their positions are corrected with Player-gaze offsets.
+  on Player's gaze, so their positions are corrected with Player-gaze offsets (not the cross drift).
 - Top right: the tablet screen recording, with gaze mapped onto it through the bezel AprilTags
   (`<pid>_gaze_screen.csv` from `scripts/screen_mapping.py`; drawn for the default recorded, corrected gaze).
   Each output frame shows the gaze samples of the world frame shown on the left.
@@ -62,6 +64,7 @@ import pandas as pd
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 
 from pupil_analysis.aoi import AOI_COLORS_HEX, aois_from_frame, binned_aoi, color_bgr, draw_aois, group
+from pupil_analysis.drift import apply_offsets
 from pupil_analysis.gaze import correct_gaze, validation_offsets
 from pupil_analysis.io import load_frame_lookup, load_gaze
 from pupil_analysis.provenance import write_record
@@ -371,7 +374,17 @@ def main() -> None:
             print(f"{name} gaze offset at validations (dx, dy px; +y = up): {px}")
         gaze = correct_gaze(gaze, offsets[args.gaze])
         fixations = correct_gaze(fixations, offsets["player"])  # detected on Player's gaze
+    # per-task fixation-cross drift (screen_mapping.py; measured on the recorded gaze), as on the screen panel
+    drift_path = pdir / f"{pid}_drift_offsets.csv"
+    drift_on = args.gaze == "recorded" and not args.no_gaze_correction and drift_path.exists()
+    if drift_on:
+        drift = pd.read_csv(drift_path)
+        d = drift[(drift.block == args.block) & (drift.task == args.task)]
+        if len(d) and d.dx.notna().all():
+            print(f"cross drift correction: {d.dx_px.iloc[0]:+.0f}, {d.dy_px.iloc[0]:+.0f} world px (+y = up)")
+        gaze = apply_offsets(gaze, drift)
     gaze_note = f"{args.gaze} gaze" + ("" if args.no_gaze_correction else ", offset-corrected")
+    gaze_note += " + cross drift" if drift_on else ""
     by_frame = {f: (g.x.to_numpy(), g.y.to_numpy()) for f, g in gaze[gaze.frame.isin(w_idx)].groupby("frame")}
     print(f"reading {len(np.unique(w_idx))} world frames ...")
     world = world_frames(rec, w_idx)
