@@ -134,6 +134,19 @@ Built by `uv run python scripts/event_timeline.py recordings/<pid>`. There is on
 
 Each row has start/end on every clock, plus `in_recording`.
 
+### Trials table (`scripts/trials_table.py`, `pupil_analysis/trials.py`)
+
+`uv run python scripts/trials_table.py recordings/p2 ...` writes `recordings/<pid>/P<NN>_trials.csv` (p3 →
+`P03_trials.csv`), from `<pid>_event_timeline.csv`. One row per chart, in the order shown, all 15 tasks (including
+stackarea's relative tasks, which the pupil analysis drops). Columns:
+- `participant`, `trial`, `block_index`, `chart_type`, `task` (the study's own task name);
+- `completion_time_s`: chart shown → answer submitted;
+- `n_marks`: annotation strokes drawn; `n_marks_erased`: those later erased;
+- `answer`, `correct_answer`, `is_correct`;
+- the six TLX ratings from the TLX slide after that chart (performance-scale direction: see above).
+
+p3 and p6 have 0 marks: every drawing in their reVISit exports has no elements.
+
 ### TLX comparison plot (`scripts/tlx_plot.py`)
 
 `uv run python scripts/tlx_plot.py recordings/p2 recordings/p3` writes `recordings/tlx_p2_p3.{png,csv}`.
