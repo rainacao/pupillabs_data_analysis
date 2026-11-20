@@ -88,6 +88,19 @@ p3 results: 30/30 matched in each video. World threshold 0.001 / 0.079 → 0.040
 - World lag is 166 ms, max residual 56 ms.
 - Screen-recording max residual is 41 ms.
 
+p5 results: 30/30 matched in each video. World threshold 0.001 / 0.048 → 0.024.
+- World lag is 88 ms, max residual 64 ms.
+- Screen-recording max residual is 56 ms.
+
+p6 results: world 30/30, screen 29/30. World threshold 0.002 / 0.064 → 0.033.
+- World lag is 103 ms.
+- The area/range chart_off has residual 374 ms in the world video and is unmatched in the screen recording.
+  There the chart goes straight to the TLX page, and the screen frames show the change at 499.9–500.4 s, as fitted.
+- Screen residuals drift from about +0.08 s to −0.06 s over the 14 min session. That is small for static chart slides.
+
+p5 and p6 used the Sceptre monitor with Safari in a window, not full screen: the menu bar and Safari toolbar are
+visible. The AOI detection and the content registration handle this unchanged.
+
 Display: p3 (and, from its 3838 x 2160 screen recording, apparently p2) was run on a desktop monitor
 (Sceptre) with Safari full screen, not on the iPad. The AprilTags are on the monitor corners. p1 is the only
 iPad session (2386 x 1964 recording). This affects the screen mapping (below).
@@ -332,6 +345,31 @@ p3 area/value (pupil 0.6, gaze 0.4):
 `sync_video.py` draws this gaze on the screen panel: green samples and a red mean ring, for the world
 frame shown on the left. It now crops the screen recording to exactly 1668 rows. Before, it used 0.84 of 1964 rows,
 which cut the bottom 18 rows of the content.
+
+### Content registration results (default method, chart slides only; run 2026-11-19)
+
+| pid | chart frames accepted | chart gaze mapped | run time (12 workers, local) | answer click: median error |
+|---|---|---|---|---|
+| p2 | 16400 | 99.1% | 75 min | 675 px = 6.3° |
+| p3 | 21519 | 99.5% | 66 min | 214 px = 3.1° |
+| p4 | 15051 / 15053 | 99.9% | 70 min | 95 px = 1.1° |
+| p5 | 12068 | 99.5% | 22 min | 608 px = 5.7° |
+| p6 | 9229 | 99.5% | 22 min | 465 px = 5.5° |
+
+- MIN_ECC is still 0.0, not calibrated. The rejected frames are under 0.1%, so it changes nothing yet.
+- How the degrees were measured:
+  - each click distance is converted through the participant's median homography and the world-camera intrinsics;
+  - the monitor spans about 37–65° of the world camera, so 1° is about 60–100 screen px;
+  - this is approximate, since the head moves.
+- The click errors are gaze error, not mapping error.
+  - On p5 (area/value, stackarea/extremum) and p6 (stackarea/trends), the world camera alone shows the gaze ring
+    on the monitor's left bezel while the cursor is on the options. The mapped gaze is at the same place.
+  - p2, p5 and p6 are off by 5–6° even after the validation-offset correction. For p5 the error is mostly
+    down and to the left.
+- AOI dwell for these participants is only trustworthy for large AOIs (plot vs. question/options column).
+  The options, axes, legend and title are smaller than the error.
+- Open question: correct the drift with the answer clicks (15–16 per participant), assuming people look at what
+  they click? This needs held-out validation.
 
 Not yet done: annotation strokes (canvas coordinates) mapped into screen px, so that gaze and strokes can be compared.
 
