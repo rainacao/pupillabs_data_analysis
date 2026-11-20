@@ -151,12 +151,16 @@ Task selection, set in `TASK_ALIASES` and `DROP_TASKS` so that tasks line up acr
 - Stackarea's `value-relative` and `comparisons-relative` are not analysed (less of interest).
 - The study's own task name is kept in `source_task`.
 
-- **Baseline:** for each eye separately, the mean diameter over the task's 5 s fixation cross
-  (cross shown → hidden).
-- **Task mean change:** mean over the chart slide minus the baseline, in px and in %. The eye-combined
-  % change is the mean of the per-eye % changes.
-- **Peak dilation:** the maximum of the eye-averaged % change, computed on 50 ms median bins and
-  smoothed with a 250 ms rolling mean. `peak_time_s` is measured from chart onset.
+- **Baseline:** for each eye separately, the mean diameter over the **last 2 s** of the task's 5 s
+  fixation cross (`--baseline-last-s`, 0 = whole cross). The first 3 s are the pupil adapting to the
+  darker screen (see "Light adaptation" below).
+- **Task mean change:** mean over the chart slide **from 3 s after onset** (`--skip-chart-s`, 0 = from
+  onset) to submit, minus the baseline, in px and in %. The eye-combined % change is the mean of the
+  per-eye % changes.
+- **Peak dilation:** the maximum of the eye-averaged % change over the same window (from 3 s), computed
+  on 50 ms median bins and smoothed with a 250 ms rolling mean. `peak_time_s` is measured from chart onset.
+- The windows used are in the CSV (`baseline_from`, `task_from`, Pupil s). The plot shades the left-out
+  parts grey.
 - **Answer time:** `answer_time_s` is when the submitted option was chosen, in s from chart onset.
   `n_selections` counts the choices. The plot draws a dashed purple line at each choice, labelled with the
   option and ✓/✗ for correct or incorrect. The cell ends at submit.
@@ -170,10 +174,39 @@ Measure: the **2D** diameter (pupil-ellipse major axis, eye-camera px) is primar
 - The 3D loader's 1.5 mm floor would have cut 24% of eye0's valid samples, so this script uses a
   0.5 mm floor.
 
+### Light adaptation (measured 2026-11-20, p2–p6)
+
+The median trace of each participant's 13 tasks, in 0.1 s bins aligned to slide onset (p3 at confidence 0.6):
+
+| | chart: constriction trough | chart: back at the steady level (6–12 s median ± 2 SD) | then | cross: within ~1% of its end level from |
+|---|---|---|---|---|
+| p2 | 0.95 s | 1.05 s | overshoot to +10% above steady at 3–3.5 s, back by ~5 s | 3.1 s |
+| p3 | 0.85 s | 1.25 s | overshoot +9.5% at 2.5 s, back by ~3.5 s | 2.3 s |
+| p4 | 0.85 s (−20% below steady) | 2.45 s | flat | 1.9 s |
+| p5 | 0.75 s | 1.15 s | overshoot +6% at 3 s, mostly back by ~4.5 s | 3.1 s |
+| p6 | 0.85 s (−10%) | 2.35 s | flat | 3.0 s |
+
+Decisions:
+- The first **3 s** of each chart are left out: the light reflex (constriction and recovery) ends by 2.45 s
+  in all participants, plus a margin.
+- The overshoot after it in p2, p3 and p5 is **kept**. A step up in brightness does not make the pupil
+  dilate past its steady level, so it is more likely an early reading/orienting dilation. It cannot be
+  separated from light with these data. Excluding it would need ~5 s, which leaves 2 s of p3's shortest
+  task (7.1 s).
+- The baseline is the last **2 s** of the cross, after its own adaptation to the grey screen (≤ 3.1 s).
+- Old behaviour: `--skip-chart-s 0 --baseline-last-s 0`.
+
+Effect (median over tasks, old → new):
+- Task mean change: p2 −8.7 → −7.1%, p3 (conf60) −9.6 → −9.1%, p4 −6.7 → −6.1%, p5 −8.9 → −8.6%,
+  p6 −11.7 → −12.5%.
+- Peaks: before, 8/13 (p5) and 9/13 (p6) of the "peaks" fell in the first 3 s (pre-reflex carry-over).
+  Peak time median: p5 0.4 → 14.2 s, p6 0.2 → 9.6 s.
+
 Interpretation caveats:
-- The white chart panel is brighter than the grey fixation screen. Every task starts with a light-reflex
-  constriction (−20 to −35% within ~1 s), so task-mean changes mix brightness with cognitive load.
-- A peak in the first ~0.5 s is baseline carry-over from before the reflex, not a dilation.
+- The chart stays brighter than the cross, so the pupil settles about 6–13% **below** baseline for as long as
+  the chart is shown. Leaving out the onset removes the reflex transient, not this steady offset.
+  Task-to-task comparisons within a participant (same screen brightness) are meaningful; the sign of the change
+  from baseline is not a cognitive-load measure on its own.
 
 ### Data quality (`scripts/pupil_quality.py`)
 

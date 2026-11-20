@@ -225,7 +225,12 @@ def plot_panel(series, strokes, picks, row, t_range, width, aoi_bins: pd.Series 
     ax.plot(series.index, series["mean"], color="k", lw=1.6, label="mean of eyes")
     ax.axvline(0, color="k", lw=0.8)
     ax.axhline(0, color="grey", lw=0.5)
-    ax.hlines(row.mean_change_pct, 0, row.task_duration_s, color="C3", label="task mean")
+    skip = getattr(row, "task_from", row.task_start) - row.task_start
+    for a, b in ((row.baseline_start, getattr(row, "baseline_from", row.baseline_start)), (row.task_start,
+                 row.task_start + skip)):  # fmt: skip
+        if b > a:
+            ax.axvspan(a - row.task_start, b - row.task_start, color="0.5", alpha=0.18, lw=0)
+    ax.hlines(row.mean_change_pct, skip, row.task_duration_s, color="C3", label="task mean")
     ax.plot(row.peak_time_s, row.peak_dilation_pct, "v", color="C3", label="peak")
     for n, p in enumerate(picks.itertuples()):
         x = p.start_pupil_s - row.task_start

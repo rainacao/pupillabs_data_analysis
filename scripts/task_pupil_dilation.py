@@ -45,6 +45,13 @@ CLEANING = {
     "pupil_labs": ("_plfilter", "\nfilter: confidence >= {conf} + Pupil Player blink detection only"),
 }
 BIN_S = 0.05  # trace bins (median per eye)
+# Brightness adjustment left out of the averages (measured on p2-p6, SPEC.md "Light adaptation"):
+# - chart (grey -> white): constriction trough at 0.75-0.95 s, back at the steady level by 2.45 s at the latest
+#   (p4); 3 s leaves a margin.
+# - fixation cross (white -> grey): within ~1% of its end level from 3.1 s at the latest (p2, p5); the
+#   baseline is the cross's last 2 s (it lasts 5 s).
+SKIP_CHART_S = 3.0
+BASELINE_LAST_S = 2.0
 PEAK_SMOOTH_S = 0.25  # rolling mean before taking the peak
 
 # Task selection, so the same task lines up across chart types.
@@ -53,8 +60,13 @@ TASK_ALIASES = {("stackarea", "value-absolute"): "value"}
 DROP_TASKS = {("stackarea", "value-relative"), ("stackarea", "comparisons-relative")}
 
 
-def task_windows(timeline: pd.DataFrame) -> pd.DataFrame:
-    """Pair each graph with the fixation cross of the same task: baseline = cross shown -> hidden.
+def task_windows(timeline: pd.DataFrame, skip_chart_s: float = SKIP_CHART_S,
+                 baseline_last_s: float | None = BASELINE_LAST_S) -> pd.DataFrame:  # fmt: skip
+    """Pair each graph with the fixation cross of the same task (`baseline_start` / `_end` = cross shown -> hidden).
+
+    The averaged windows leave out the pupil's adjustment to the brightness change: `baseline_from` is
+    `baseline_last_s` before the cross ends (None: the whole cross), and `task_from` is `skip_chart_s` after
+    the chart onset (capped at the chart's end).
 
     Tasks in DROP_TASKS are skipped and TASK_ALIASES renames tasks; `source_task` keeps the
     study's own name. `order` is the chart's position among all charts shown, dropped ones included.
@@ -81,8 +93,11 @@ def task_windows(timeline: pd.DataFrame) -> pd.DataFrame:
                 "is_correct": g["is_correct"],
                 "baseline_start": c["start_pupil_s"],
                 "baseline_end": c["end_pupil_s"],
+                "baseline_from": c["start_pupil_s"] if baseline_last_s is None
+                else max(c["start_pupil_s"], c["end_pupil_s"] - baseline_last_s),
                 "task_start": g["start_pupil_s"],
                 "task_end": g["end_pupil_s"],
+                "task_from": min(g["start_pupil_s"] + skip_chart_s, g["end_pupil_s"]),
                 "task_duration_s": g["end_pupil_s"] - g["start_pupil_s"],
                 "answer_time_s": picks.max() - g["start_pupil_s"] if len(picks) else float("nan"),
                 "n_selections": len(picks),
@@ -144,6 +159,10 @@ def plot(pupil: pd.DataFrame, result: pd.DataFrame, timeline: pd.DataFrame, filt
                 ax.plot(t, tr[eye], lw=0.5, alpha=0.35, color=color, label=f"eye{eye}" if first else None)
             ax.plot(t, avg, lw=1.3, color="k", label="mean of eyes" if first else None)
         ax.axvline(0, color="k", lw=0.8)
+        for a, b in ((r["baseline_start"], r["baseline_from"]), (r["task_start"], r["task_from"])):
+            if b > a:  # brightness adjustment, left out of baseline / task mean / peak
+                ax.axvspan(a - r["task_start"], b - r["task_start"], color="0.5", alpha=0.18, lw=0,
+                           label="left out (light adaptation)")  # fmt: skip
         strokes = timeline[
             (timeline.event == "annotation_stroke")
             & (timeline.block == r["block"])
@@ -170,7 +189,8 @@ def plot(pupil: pd.DataFrame, result: pd.DataFrame, timeline: pd.DataFrame, filt
             ax.text(x, 0.97, f"{s["answer"]}{mark}".replace("$", r"\$"), transform=ax.get_xaxis_transform(), rotation=90,
                     ha="right", va="top", fontsize=6.5, color="C4")  # fmt: skip
         ax.axhline(0, color="grey", lw=0.5)
-        ax.hlines(r["mean_change_pct"], 0, r["task_duration_s"], color="C3", label="task mean")
+        ax.hlines(r["mean_change_pct"], r["task_from"] - r["task_start"], r["task_duration_s"], color="C3",
+                  label="task mean")  # fmt: skip
         ax.plot(r["peak_time_s"], r["peak_dilation_pct"], "v", color="C3", label="peak")
         ax.text(0.98, 0.04, f"mean {r['mean_change_pct']:+.1f}%  peak {r['peak_dilation_pct']:+.1f}%",
                 transform=ax.transAxes, ha="right", fontsize=7)  # fmt: skip
@@ -190,7 +210,11 @@ def plot(pupil: pd.DataFrame, result: pd.DataFrame, timeline: pd.DataFrame, filt
     else:
         axes[0, 0].legend(handles, labels, fontsize=7, loc="upper left")
     fig.supxlabel("s from chart onset (negative = fixation cross)")
-    fig.suptitle(f"2D pupil diameter, % change from each eye's fixation-cross baseline{filter_note}", fontsize=12)
+    r0 = result.iloc[0]
+    skip = r0["task_from"] - r0["task_start"]
+    base = r0["baseline_end"] - r0["baseline_from"]
+    fig.suptitle(f"2D pupil diameter, % change from each eye's baseline (last {base:g} s of the fixation cross); "
+                 f"first {skip:g} s of each chart left out (light adaptation){filter_note}", fontsize=12)  # fmt: skip
     fig.tight_layout()
     return fig
 
@@ -204,6 +228,18 @@ def main() -> None:
         default="kret",
         help="kret: confidence + clean_eye filters (default). pupil_labs: confidence + Pupil Player blinks only",
     )
+    ap.add_argument(
+        "--skip-chart-s",
+        type=float,
+        default=SKIP_CHART_S,
+        help=f"s after chart onset left out of the task mean and peak (default {SKIP_CHART_S}; 0 = none)",
+    )
+    ap.add_argument(
+        "--baseline-last-s",
+        type=float,
+        default=BASELINE_LAST_S,
+        help=f"baseline = this many s before the cross ends (default {BASELINE_LAST_S}; 0 = whole cross)",
+    )
     ap.add_argument("--min-confidence", type=float, default=MIN_CONFIDENCE,
                     help=f"pupil-detection confidence floor (default {MIN_CONFIDENCE})")  # fmt: skip
     args = ap.parse_args()
@@ -213,7 +249,7 @@ def main() -> None:
     rec = next(p.parent for p in pdir.glob("*/info.player.json"))
     timeline = pd.read_csv(pdir / f"{pid}_event_timeline.csv")
 
-    windows = task_windows(timeline)
+    windows = task_windows(timeline, args.skip_chart_s, args.baseline_last_s or None)
     suffix, note = CLEANING[args.cleaning][0] + confidence_suffix(conf), CLEANING[args.cleaning][1].format(conf=conf)
     px = load_pupil_diameter(rec, min_confidence=conf, measure="2d", cleaning=args.cleaning)
     mm = load_pupil_diameter(rec, min_confidence=conf, valid_mm=VALID_MM, measure="3d", cleaning=args.cleaning)

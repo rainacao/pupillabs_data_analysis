@@ -228,7 +228,10 @@ def window_dilation(
     """Baseline-corrected pupil change per task, with baseline and task windows given in Pupil time.
 
     `windows` needs `baseline_start`, `baseline_end`, `task_start`, `task_end` (Pupil s); other
-    columns are carried through. `col` is the diameter column (`diameter_mm` or `diameter_px`);
+    columns are carried through. Optional `baseline_from` / `task_from` move the start of the window that
+    is averaged (to leave out the pupil's adjustment to a brightness change at the slide onset); the
+    baseline then covers [baseline_from, baseline_end) and the task mean and peak [task_from, task_end),
+    with `peak_time_s` still measured from `task_start`. `col` is the diameter column (`diameter_mm` or `diameter_px`);
     its suffix names the unit in the output columns, and `prefix` is put in front of every
     output column except the carried-through ones.
 
@@ -249,8 +252,9 @@ def window_dilation(
     smooth = max(1, round(peak_smooth_s / bin_s))
     rows = []
     for w in windows.to_dict("records"):
-        base = pupil[(pupil.timestamp >= w["baseline_start"]) & (pupil.timestamp < w["baseline_end"])]
-        task = pupil[(pupil.timestamp >= w["task_start"]) & (pupil.timestamp < w["task_end"])]
+        b0, t0 = w.get("baseline_from", w["baseline_start"]), w.get("task_from", w["task_start"])
+        base = pupil[(pupil.timestamp >= b0) & (pupil.timestamp < w["baseline_end"])]
+        task = pupil[(pupil.timestamp >= t0) & (pupil.timestamp < w["task_end"])]
         b = base.groupby("eye")[col].mean().reindex([0, 1])
         m = task.groupby("eye")[col].mean().reindex([0, 1])
         nb, nt = base.groupby("eye").size(), task.groupby("eye").size()
@@ -266,7 +270,7 @@ def window_dilation(
         out[f"mean_change_{unit}"] = change.mean()
         out["mean_change_pct"] = pct.mean()
 
-        trace = binned_trace(pupil, w["task_start"], w["task_end"], bin_s, col).reindex(columns=[0, 1])
+        trace = binned_trace(pupil, t0, w["task_end"], bin_s, col).reindex(columns=[0, 1])
         d_unit = trace.sub(b, axis=1).mean(axis=1).rolling(smooth, center=True, min_periods=1).mean()
         d_pct = (
             (100 * trace.sub(b, axis=1).div(b, axis=1)).mean(axis=1).rolling(smooth, center=True, min_periods=1).mean()
@@ -275,7 +279,7 @@ def window_dilation(
             at = d_pct.idxmax()
             out["peak_dilation_pct"] = d_pct[at]
             out[f"peak_dilation_{unit}"] = d_unit[at]
-            out["peak_time_s"] = float(at) + bin_s / 2
+            out["peak_time_s"] = float(at) + bin_s / 2 + (t0 - w["task_start"])
         else:
             out["peak_dilation_pct"] = out[f"peak_dilation_{unit}"] = out["peak_time_s"] = np.nan
         out["task_coverage"] = trace.notna().any(axis=1).mean()
