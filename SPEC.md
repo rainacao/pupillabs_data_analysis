@@ -189,6 +189,36 @@ P04 5 / 100%, P06 5 / 73% (27.5 on its wrong answers), P02 85 / 67%, P05 90 / 73
 reversed. Do not pool Performance across participants, and do not compute a raw-TLX total that includes it,
 until the study's slider labels are checked.
 
+### Pupil around annotation (`scripts/annotation_pupil.py`, `pupil_analysis/annotation.py`)
+
+`uv run python scripts/annotation_pupil.py p2 p4 p5` writes `recordings/figures/annotation_pupil.{png,pdf,csv}`.
+P03 and P06 drew no strokes.
+- **Signal:** as in the dilation grid: 2D, confidence ≥ 0.8, `clean_eye`, 50 ms bins, % change from the last 2 s
+  of the cross, mean of the eyes, first 3 s of the chart left out. All 15 tasks are used (`task_windows(drop=set())`).
+- **Annotation period:** strokes less than 1 s apart are merged. Hand-set: the gaps have no natural break
+  (0.05 s to over 10 s), and about 1 s is the pupil's response peak latency to a brief event.
+- **Windows:** before and after are ≤ 3 s each, cut at neighbouring periods, the light adaptation and the chart's
+  end. A window mean needs ≥ 0.5 s of data (during: ≥ 0.15 s).
+- **Figure:** the top row is a locked trace with the during part stretched to 0–100%; the bottom row is window
+  means per period, joined, with the mean and 95% t-CI.
+
+Results (2026-11-22), paired differences in percentage points [95% CI], at merge gaps 0.5 / 1 / 2 s:
+
+| | periods | during − before | after − before |
+|---|---|---|---|
+| P02 | 40 / 32 / 23 | −1.4 [−3.0, +0.2] / −1.5 [−3.3, +0.3] / −2.5 [−4.5, −0.5] | +2.3 [+0.2, +4.5] / +3.1 [+1.0, +5.3] / +4.4 [+2.1, +6.6] |
+| P04 | 29 / 25 / 17 | +0.1 / +0.5 [−1.2, +2.2] / +1.3 | +0.9 / +1.0 [−0.9, +2.9] / +1.5 |
+| P05 | 17 / 16 / 11 | −0.6 / −0.9 [−2.1, +0.4] / −1.5 | −0.3 / −0.3 [−2.2, +1.6] / −0.4 |
+
+- P02's pupil dips over the ~2 s before annotating and recovers after it, at every merge gap. P04 and P05 show no
+  clear change.
+- Caveats:
+  - Periods on the same chart are not independent, but the CIs treat them as if they were.
+  - Pupil size also follows luminance where the participant looks, and the hand over the tablet changes that
+    luminance; neither is controlled for.
+  - "After" windows often contain the answer click.
+  - There is no control: the change at random non-annotation times on the same charts has not been measured.
+
 ### TLX comparison plot (`scripts/tlx_plot.py`)
 
 `uv run python scripts/tlx_plot.py recordings/p2 recordings/p3` writes `recordings/tlx_p2_p3.{png,csv}`.

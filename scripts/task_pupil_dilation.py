@@ -61,14 +61,14 @@ DROP_TASKS = {("stackarea", "value-relative"), ("stackarea", "comparisons-relati
 
 
 def task_windows(timeline: pd.DataFrame, skip_chart_s: float = SKIP_CHART_S,
-                 baseline_last_s: float | None = BASELINE_LAST_S) -> pd.DataFrame:  # fmt: skip
+                 baseline_last_s: float | None = BASELINE_LAST_S, drop=DROP_TASKS) -> pd.DataFrame:  # fmt: skip
     """Pair each graph with the fixation cross of the same task (`baseline_start` / `_end` = cross shown -> hidden).
 
     The averaged windows leave out the pupil's adjustment to the brightness change: `baseline_from` is
     `baseline_last_s` before the cross ends (None: the whole cross), and `task_from` is `skip_chart_s` after
     the chart onset (capped at the chart's end).
 
-    Tasks in DROP_TASKS are skipped and TASK_ALIASES renames tasks; `source_task` keeps the
+    Tasks in `drop` (default DROP_TASKS) are skipped and TASK_ALIASES renames tasks; `source_task` keeps the
     study's own name. `order` is the chart's position among all charts shown, dropped ones included.
     `answer_time_s` is when the submitted option was chosen (its last selection), s from chart onset;
     `n_selections` > 1 means the participant changed their choice.
@@ -78,7 +78,7 @@ def task_windows(timeline: pd.DataFrame, skip_chart_s: float = SKIP_CHART_S,
     rows = []
     for order, g in enumerate(graph.to_dict("records"), 1):
         key = (g["block"], g["task"])
-        if key in DROP_TASKS:
+        if key in drop:
             continue
         c = cross.loc[key]
         picks = timeline[(timeline.event == "answer_select") & (timeline.block == g["block"])
