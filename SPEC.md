@@ -168,6 +168,27 @@ are not strictly comparable across participants.
 
 p3 and p6 have 0 marks: every drawing in their reVISit exports has no elements.
 
+### Summary figures (`scripts/summary_figures.py`)
+
+`uv run python scripts/summary_figures.py p2 p3 p4 p5 p6` writes `recordings/figures/{task_summary,tlx,eye_events}`
+as .png, .pdf and .csv (the numbers behind each figure). Inputs: the trials tables and `<pid>_pupil_dilation.csv`
+(p3: `_conf60`).
+- `task_summary`: a table of chart type × task with the vis-task category (VLAT-style), mean completion time,
+  accuracy with its 95% Wilson interval, and every participant's time. With 5 participants, 5/5 correct has the
+  interval 56.6–100%.
+- `tlx`: one panel per scale; each participant's rating per task with the median, plus all trials pooled (quartile
+  box, min–max line).
+- `eye_events`: blinks, fixations and saccades per second of chart time (P03/P06 hollow: undercounted), and the
+  largest pupil size after the first 3 s with its time relative to the answer click.
+- Colours: the dataviz reference palette, light mode, task-category slots 1–5 (validated; three slots are under
+  3:1 contrast, so each dot sits in a labelled row and the numbers are in the CSVs).
+
+**The Performance scale was used in opposite directions** (measured 2026-11-22, median per participant / accuracy):
+P04 5 / 100%, P06 5 / 73% (27.5 on its wrong answers), P02 85 / 67%, P05 90 / 73%, P03 50 / 87% (exactly 50 on
+80% of charts: slider left at its start). P04 and P06 match the standard NASA-TLX (0 = perfect); P02 and P05 look
+reversed. Do not pool Performance across participants, and do not compute a raw-TLX total that includes it,
+until the study's slider labels are checked.
+
 ### TLX comparison plot (`scripts/tlx_plot.py`)
 
 `uv run python scripts/tlx_plot.py recordings/p2 recordings/p3` writes `recordings/tlx_p2_p3.{png,csv}`.
