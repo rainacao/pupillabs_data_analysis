@@ -1,0 +1,371 @@
+"""Side-by-side video for one task with the raw gaze: world camera | screen recording, plus an annotation timeline.
+
+    uv run python scripts/raw_gaze_video.py recordings/p4 line value
+    scripts/render_raw_gaze_videos.sh p2 p3 p4 p5 p6      # the value-identification tasks, every participant
+
+Writes `<participant>/videos_raw/<pid>_<block>-<task>_raw.mp4` (60 fps on the Pupil-time grid). It covers the task's
+fixation cross through the end of the chart, plus `--pad` seconds each side.
+
+Unlike `scripts/sync_video.py`, the gaze is **not corrected**: Pupil Capture's recorded gaze as it is, with neither
+the validation offset nor the fixation-cross drift. There is no pupil trace and no AOI band.
+
+Fixations are detected on that same recorded gaze (`pupil_analysis.fixations`: Pupil Player's dispersion-duration
+algorithm with Player's settings here, 1.01 deg, 140-300 ms, confidence > 0.6), so the rings sit on the drawn
+gaze. Player's exported fixations come from its post-hoc gaze mapping, which can sit far from the recorded gaze
+(median distance 41-627 world px on p2-p6, see SPEC.md). On Player's own gaze this code finds the same
+fixations as Player (`scripts/check_fixation_detector.py`). Fixation numbers count from the start of each video.
+
+Layout:
+- Left: world camera.
+  - Gaze samples of each frame, encoded by confidence (see below), and their mean.
+  - The current fixation (yellow ring, numbered) and a list of the latest fixations.
+- Right: the tablet screen recording.
+  - The same gaze samples and the current fixation, mapped onto the screen through the per-frame world->screen
+    homographies of `scripts/screen_mapping.py` (its cached content registration). This is geometry only and
+    exists for chart frames only.
+  - The chart's AOIs (`<pid>_aois.csv`), with the AOI under the mean gaze filled.
+- Strip: time from chart onset, the slide, the pen state, the chosen option, the frame's gaze confidence, and the
+  gazed AOI.
+- Timeline: the fixation cross and chart, pen-down intervals (annotation strokes; erased strokes hatched),
+  the answer click, and a moving cursor.
+
+Gaze confidence (Pupil's 0-1 per sample) on both panels:
+- >= 0.8: filled green dot. 0.8 is the floor used for the validation offsets.
+- 0.6-0.8: hollow orange ring. 0.6 is the floor used for the drawn gaze and the screen mapping elsewhere.
+- < 0.6: small red cross. Typically blinks or lost pupil; the position is unreliable.
+- The mean ring is placed over the samples with confidence >= 0.6 and coloured by their mean confidence.
+  The strip prints that mean and the share of the frame's samples below 0.6.
+`--gaze-min-confidence` (default 0) drops samples below it entirely.
+
+Sync is the same as in `sync_video.py`. The screen recording is placed with `<pid>_sync_check.csv` and delayed by
+the world-camera lag. Pen, option and slide times come from `<pid>_event_timeline.csv` and are not delayed.
+"""
+
+import argparse
+import json
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pandas as pd
+from screen_mapping import content_homographies
+from sync_video import (
+    FPS,
+    TOP_H,
+    ScreenFrames,
+    WorldFrames,
+    boxed_label,
+    correctness,
+    put,
+    screen_content_size,
+    slide_at,
+)
+
+from pupil_analysis.aoi import aois_from_frame, color_bgr, draw_aois, label_points
+from pupil_analysis.fixations import detect_fixations, gaze_3d
+from pupil_analysis.io import load_frame_lookup, load_gaze, load_pldata
+from pupil_analysis.provenance import write_record
+from pupil_analysis.surface import load_intrinsics, map_points
+
+HIGH, MID = 0.8, 0.6  # confidence levels (see the docstring)
+GREEN, ORANGE, RED = (60, 200, 0), (0, 140, 255), (40, 40, 230)  # BGR
+FIX_BGR = (0, 230, 255)  # yellow, as in sync_video.py
+STRIP_H, TL_H = 130, 120
+FIXATION_SETTINGS = {
+    "max_dispersion_deg": 1.01,
+    "min_duration_s": 0.14,
+    "max_duration_s": 0.30,
+    "min_confidence": 0.6,
+}  # Pupil Player's, from exports/*/fixation_report.csv and the check
+
+
+def level_color(c: float) -> tuple[int, int, int]:
+    return GREEN if c >= HIGH else ORANGE if c >= MID else RED
+
+
+def draw_conf_gaze(img, px: np.ndarray, conf: np.ndarray, scale: float = 1.0) -> None:
+    """Gaze samples (image px) by confidence, plus the mean ring of those with confidence >= MID."""
+    r = max(2, round(4 * scale))
+    for (x, y), c in zip(px.astype(int), conf):
+        if c >= HIGH:
+            cv2.circle(img, (x, y), r, GREEN, -1, cv2.LINE_AA)
+        elif c >= MID:
+            cv2.circle(img, (x, y), r + 1, ORANGE, 2, cv2.LINE_AA)
+        else:
+            d = r + 1
+            cv2.line(img, (x - d, y - d), (x + d, y + d), RED, 2, cv2.LINE_AA)
+            cv2.line(img, (x - d, y + d), (x + d, y - d), RED, 2, cv2.LINE_AA)
+    ok = conf >= MID
+    if ok.any():
+        m = px[ok].mean(axis=0).astype(int)
+        col = level_color(float(conf[ok].mean()))
+        cv2.circle(img, tuple(m), round(20 * scale), (255, 255, 255), 6, cv2.LINE_AA)  # halo: visible on any content
+        cv2.circle(img, tuple(m), round(20 * scale), col, 3, cv2.LINE_AA)
+
+
+def conf_legend(img, x0: int, y0: int) -> None:
+    """Key for the confidence encoding, on a dark box."""
+    w, h = 300, 112
+    roi = img[y0 : y0 + h, x0 : x0 + w]
+    roi[:] = (roi * 0.35).astype(np.uint8)
+    put(img, "gaze confidence", (x0 + 10, y0 + 22), 0.6, (255, 255, 255), 1)
+    rows = [(GREEN, f">= {HIGH}", "fill"), (ORANGE, f"{MID} - {HIGH}", "ring"), (RED, f"< {MID} (unreliable)", "x")]
+    for k, (col, txt, kind) in enumerate(rows):
+        cx, cy = x0 + 22, y0 + 46 + 24 * k
+        if kind == "fill":
+            cv2.circle(img, (cx, cy), 5, col, -1, cv2.LINE_AA)
+        elif kind == "ring":
+            cv2.circle(img, (cx, cy), 6, col, 2, cv2.LINE_AA)
+        else:
+            cv2.line(img, (cx - 5, cy - 5), (cx + 5, cy + 5), col, 2, cv2.LINE_AA)
+            cv2.line(img, (cx - 5, cy + 5), (cx + 5, cy - 5), col, 2, cv2.LINE_AA)
+        put(img, txt, (cx + 18, cy + 6), 0.55, (255, 255, 255), 1)
+
+
+def raw_fixations(rec: Path, t0: float, t1: float) -> pd.DataFrame:
+    """Fixations on the recorded gaze over [t0, t1] (Pupil s), numbered from 1."""
+    g = gaze_3d([d for d in load_pldata(rec, "gaze") if t0 <= d["timestamp"] <= t1])
+    f = detect_fixations(g, **FIXATION_SETTINGS)
+    return f.assign(id=np.arange(1, len(f) + 1))
+
+
+def draw_fixation_list(img, fixations: pd.DataFrame, t: float, onset: float, n: int = 8) -> None:
+    """Box with the latest `n` fixations started by `t`; the ongoing one in yellow."""
+    started = fixations[fixations.start <= t].tail(n)
+    x0, y0, w, line_h = 1280 - 330, 50, 318, 26
+    h = 34 + line_h * max(len(started), 1)
+    roi = img[y0 : y0 + h, x0 : x0 + w]
+    roi[:] = (roi * 0.35).astype(np.uint8)
+    put(img, "fixations (start, duration)", (x0 + 10, y0 + 24), 0.6, (255, 255, 255), 1)
+    for k, f in enumerate(started.to_dict("records")):
+        ongoing = f["end"] > t
+        txt = f"#{f['id']:<4} {f['start'] - onset:+6.2f} s  {f['duration_ms']:4.0f} ms" + ("  <" if ongoing else "")
+        put(img, txt, (x0 + 10, y0 + 34 + line_h * (k + 1) - 6), 0.6, FIX_BGR if ongoing else (220, 220, 220),
+            2 if ongoing else 1)  # fmt: skip
+
+
+def draw_fixation(img, x: float, y: float, fid: int, scale: float = 1.0) -> None:
+    c = (int(x), int(y))
+    cv2.circle(img, c, round(34 * scale), FIX_BGR, 3, cv2.LINE_AA)
+    put(img, f"#{fid}", (c[0] + round(38 * scale), c[1] - round(20 * scale)), 0.7, FIX_BGR)
+
+
+def timeline_panel(width: int, t0: float, t1: float, cross: tuple[float, float], chart: tuple[float, float],
+                   strokes: pd.DataFrame, picks: pd.DataFrame):  # fmt: skip
+    """Static annotation timeline (BGR image) and a function mapping Pupil time to its x."""
+    img = np.full((TL_H, width, 3), 255, np.uint8)
+    x_l, x_r = 150, width - 30
+    y_a, y_b = 34, 74  # the bar
+
+    def to_x(t: float) -> int:
+        return int(x_l + (t - t0) / (t1 - t0) * (x_r - x_l))
+
+    cv2.rectangle(img, (x_l, y_a), (x_r, y_b), (235, 235, 235), -1)
+    cv2.rectangle(img, (to_x(cross[0]), y_a), (to_x(cross[1]), y_b), (205, 205, 205), -1)
+    put(img, "cross", (to_x(cross[0]) + 6, y_a - 8), 0.55, (90, 90, 90), 1)
+    cv2.rectangle(img, (to_x(chart[0]), y_a), (to_x(chart[1]), y_b), (250, 232, 214), -1)
+    put(img, "chart", (to_x(chart[0]) + 6, y_a - 8), 0.55, (90, 90, 90), 1)
+    for s in strokes.to_dict("records"):
+        a, b = to_x(s["start_pupil_s"]), max(to_x(s["end_pupil_s"]), to_x(s["start_pupil_s"]) + 2)
+        cv2.rectangle(img, (a, y_a + 4), (b, y_b - 4), (0, 0, 220), -1)
+        if str(s.get("kept", True)) != "True":  # erased later: hatch it white
+            for x in range(a - (y_b - y_a), b, 6):
+                cv2.line(img, (x, y_b - 4), (x + (y_b - y_a - 8), y_a + 4), (255, 255, 255), 1)
+            cv2.rectangle(img, (a, y_a + 4), (b, y_b - 4), (0, 0, 220), 1)
+    for p in picks.to_dict("records"):
+        x = to_x(p["start_pupil_s"])
+        cv2.line(img, (x, y_a - 4), (x, y_b + 4), (148, 103, 189), 3)
+    put(img, "annotation", (12, y_a + 18), 0.6, (0, 0, 0), 1)
+    put(img, "timeline", (12, y_a + 38), 0.6, (0, 0, 0), 1)
+    # tick labels: seconds from chart onset
+    for s in range(int(np.floor(t0 - chart[0])), int(np.ceil(t1 - chart[0])) + 1):
+        if s % 5 == 0 and t0 <= chart[0] + s <= t1:
+            x = to_x(chart[0] + s)
+            cv2.line(img, (x, y_b), (x, y_b + 6), (120, 120, 120), 1)
+            put(img, f"{s:+d} s" if s else "0", (x - 14, y_b + 24), 0.5, (90, 90, 90), 1)
+    n_kept = int(strokes.kept.astype(str).eq("True").sum()) if "kept" in strokes else len(strokes)
+    pen_s = float((strokes.end_pupil_s - strokes.start_pupil_s).sum())
+    key = (f"red = pen down ({len(strokes)} strokes, {pen_s:.1f} s total; {len(strokes) - n_kept} erased, hatched)"
+           "   purple = option chosen")  # fmt: skip
+    put(img, key, (x_l, TL_H - 10), 0.55, (90, 90, 90), 1)
+    return img, to_x, (y_a - 10, y_b + 10)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("participant_dir", type=Path)
+    ap.add_argument("block", help="chart type, e.g. area")
+    ap.add_argument("task", help="task name as in the study, e.g. value or value-absolute")
+    ap.add_argument("--pad", type=float, default=1.0, help="seconds before the cross and after the chart")
+    ap.add_argument("--gaze-min-confidence", type=float, default=0.0, help="drop gaze below this (default 0: all)")
+    ap.add_argument("--out-dir", default="videos_raw", help="output folder, relative to the participant folder")
+    args = ap.parse_args()
+    pdir: Path = args.participant_dir
+    pid = pdir.name
+    rec = next(p.parent for p in pdir.glob("*/info.player.json"))
+    timeline = pd.read_csv(pdir / f"{pid}_event_timeline.csv")
+    sync = pd.read_csv(pdir / f"{pid}_sync_check.csv").groupby("clock").fitted_offset_s.first()
+    screen_off, world_lag = sync["screen_recording"], sync["world_video"]
+
+    this = timeline[(timeline.block == args.block) & (timeline.task == args.task)]
+    graph, cross = this[this.event == "graph"], this[this.event == "fixation_cross"]
+    if graph.empty:
+        raise SystemExit(f"{args.block}/{args.task} not in {pid}_event_timeline.csv")
+    g = graph.iloc[0]
+    chart = (float(g.start_pupil_s), float(g.end_pupil_s))
+    cross_t = (
+        (float(cross.start_pupil_s.iloc[0]), float(cross.end_pupil_s.iloc[0])) if len(cross) else (chart[0], chart[0])
+    )
+    strokes = this[this.event == "annotation_stroke"]
+    picks = this[this.event == "answer_select"]
+
+    t_start, t_end = cross_t[0] - args.pad, chart[1] + args.pad
+    T = np.arange(t_start, t_end, 1 / FPS)
+    world_ts = load_frame_lookup(rec).timestamp.to_numpy()
+    w_idx = np.clip(np.searchsorted(world_ts, T, side="right") - 1, 0, len(world_ts) - 1)
+
+    # raw recorded gaze, every confidence (no validation offset, no drift)
+    gaze = load_gaze(rec, min_confidence=args.gaze_min_confidence, source="recorded")
+    gaze = gaze[gaze.frame.isin(w_idx)]
+    # mapped onto the screen with the cached content registration (geometry only)
+    screen_video = pdir / f"{pid}_screen.mov"
+    content_wh = screen_content_size(screen_video)
+    K, D = load_intrinsics(rec)
+    homs, _, reg_info = content_homographies(pdir, rec, timeline, K, D, content_wh, world_lag, screen_off)
+    homs = homs[homs.world_index.isin(w_idx)]
+    gaze = map_points(gaze, homs, K, D)
+    screen_w = round(content_wh[0] / content_wh[1] * TOP_H / 2) * 2
+    scale = TOP_H / content_wh[1]
+    by_frame = {int(d.frame.iloc[0]): d for _, d in gaze.groupby("frame")}
+    hom_frames = set(homs.world_index.astype(int))
+
+    fixations = raw_fixations(rec, t_start - 1.0, t_end)
+
+    aois_path = pdir / f"{pid}_aois.csv"
+    aois = []
+    if aois_path.exists():
+        a = pd.read_csv(aois_path)
+        aois = aois_from_frame(a[(a.block == args.block) & (a.task == args.task)])
+    print(f"{len(gaze)} gaze samples ({(gaze.confidence < MID).mean():.0%} below {MID}), "
+          f"{gaze.sx.notna().mean():.0%} mapped to the screen; {len(fixations)} fixations; {len(aois)} AOIs")  # fmt: skip
+
+    width = 1280 + screen_w
+    tl_img, to_x, (ty0, ty1) = timeline_panel(width, t_start, t_end, cross_t, chart, strokes, picks)
+    frame_h = TOP_H + STRIP_H + TL_H
+    out_dir = pdir / args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"{pid}_{args.block}-{args.task}_raw.mp4"
+    writer = cv2.VideoWriter(str(out), cv2.VideoWriter.fourcc(*"avc1"), FPS, (width, frame_h))
+    world = WorldFrames(rec)
+    screen = ScreenFrames(screen_video, t_start - world_lag + screen_off, len(T), (screen_w, TOP_H), content_wh)
+    try:
+        for i, t in enumerate(T):
+            r = t - chart[0]
+            wi = int(w_idx[i])
+            frame = np.full((frame_h, width, 3), 255, np.uint8)
+            d = by_frame.get(wi)
+            cur_fix = fixations[(fixations.start <= t) & (fixations.end > t)]
+
+            wf = world.get(wi)
+            wf = wf.copy() if wf is not None else np.full((720, 1280, 3), 128, np.uint8)
+            if d is not None:
+                draw_conf_gaze(wf, np.c_[d.x * 1280, (1 - d.y) * 720], d.confidence.to_numpy())
+            for f in cur_fix.to_dict("records"):
+                draw_fixation(wf, f["x"] * 1280, (1 - f["y"]) * 720, f["id"])
+            draw_fixation_list(wf, fixations, t, chart[0])
+            conf_legend(wf, 12, 720 - 124)
+            frame[:TOP_H, :1280] = wf
+
+            sf = screen.next()
+            on_chart = chart[0] <= t - world_lag < chart[1]  # the delayed screen panel shows the chart
+            cur_aoi = None
+            dm = d[d.sx.notna()] if d is not None else None
+            ok = dm[dm.confidence >= MID] if dm is not None else None
+            if aois and ok is not None and len(ok) and chart[0] <= t < chart[1]:
+                cur_aoi = str(label_points(np.array([ok.sx.mean()]), np.array([ok.sy.mean()]), aois, content_wh)[0])
+            if aois and on_chart:
+                draw_aois(sf, aois, scale, highlight=cur_aoi, labels=True)
+            if dm is not None and len(dm):
+                draw_conf_gaze(sf, np.c_[dm.sx, dm.sy] * scale, dm.confidence.to_numpy(), 0.8)
+            if len(cur_fix) and wi in hom_frames:
+                fx = map_points(cur_fix.assign(frame=wi), homs, K, D)
+                for f in fx.dropna(subset=["sx"]).to_dict("records"):
+                    draw_fixation(sf, f["sx"] * scale, f["sy"] * scale, f["id"], 0.8)
+            frame[:TOP_H, 1280:] = sf
+            boxed_label(frame, f"world camera + raw gaze, no correction  (frame {wi})", (12, 30))
+            boxed_label(frame, "screen recording + raw gaze mapped" + (" + AOIs" if aois else ""), (1292, TOP_H - 16))
+
+            # strip
+            y0 = TOP_H
+            put(frame, f"t = {r:+6.2f} s from chart onset", (16, y0 + 40), 0.9)
+            put(frame, slide_at(t, timeline), (430, y0 + 40), 0.9)
+            active = strokes[(strokes.start_pupil_s <= t) & (strokes.end_pupil_s > t)]
+            if len(active):
+                cv2.circle(frame, (1150, y0 + 32), 12, (0, 0, 220), -1)
+                put(frame, f"PEN DOWN - stroke {int(active.stroke_n.iloc[0])}", (1172, y0 + 42), 0.9, (0, 0, 220))
+            else:
+                put(frame, f"pen up ({len(strokes)} stroke(s) in this task)", (1150, y0 + 42), 0.7, (120, 120, 120))
+            chosen = picks[picks.start_pupil_s <= t]
+            if len(chosen):
+                c = chosen.iloc[-1]
+                fresh = t - c.start_pupil_s < 1.0
+                txt = (f"OPTION CHOSEN: {c.answer} ({correctness(c.is_correct)})" if fresh else
+                       f"chosen at {c.start_pupil_s - chart[0]:+.2f} s: {c.answer} ({correctness(c.is_correct)})")  # fmt: skip
+                put(frame, txt, (1640, y0 + 42), 0.8 if fresh else 0.7, (148, 103, 189) if fresh else (120, 120, 120))
+            if d is not None and len(d):
+                cf = d.confidence.to_numpy()
+                good = cf[cf >= MID]
+                mean_txt = f"{good.mean():.2f}" if len(good) else "--"
+                col = level_color(float(good.mean())) if len(good) else RED
+                cv2.circle(frame, (28, y0 + 92), 10, col, -1, cv2.LINE_AA)
+                put(frame, f"gaze confidence {mean_txt}  ({len(cf)} samples, {np.mean(cf < MID):.0%} below {MID})",
+                    (48, y0 + 100), 0.8)  # fmt: skip
+            else:
+                put(frame, "gaze confidence: no samples in this frame", (16, y0 + 100), 0.8, (120, 120, 120))
+            if aois:
+                if cur_aoi is None:
+                    put(frame, "gaze AOI: -- (chart slide only)", (1150, y0 + 100), 0.8, (120, 120, 120))
+                else:
+                    known = cur_aoi in {x.name for x in aois} or cur_aoi in ("other", "off_screen")
+                    if known:
+                        cv2.rectangle(frame, (1150, y0 + 80), (1174, y0 + 104), color_bgr(cur_aoi), -1)
+                    tag = " (chosen option)" if any(x.name == cur_aoi and x.chosen for x in aois) else ""
+                    put(frame, f"gaze AOI: {cur_aoi.replace('_', ' ')}{tag}", (1186, y0 + 100), 0.8)
+
+            frame[TOP_H + STRIP_H :] = tl_img
+            cx = to_x(t)
+            cv2.line(frame, (cx, TOP_H + STRIP_H + ty0), (cx, TOP_H + STRIP_H + ty1), (0, 0, 0), 2)
+            writer.write(frame)
+    finally:
+        writer.release()
+        world.close()
+        screen.close()
+    print(f"wrote {out} ({len(T)} frames, {len(T) / FPS:.1f} s)")
+
+    sync_params_path = pdir / f"{pid}_sync_params.json"
+    write_record(
+        out.with_suffix(".provenance.json"),
+        {
+            "video": out,
+            "task": {"block": args.block, "task": args.task, "chart_pupil_s": chart, "fixation_cross_pupil_s": cross_t},
+            "window": {"start_pupil_s": t_start, "end_pupil_s": t_end, "pad_s": args.pad, "fps": FPS, "frames": len(T)},
+            "gaze": {"source": "recorded (Pupil Capture gaze.pldata)", "corrected": False,
+                     "min_confidence": args.gaze_min_confidence,
+                     "confidence_levels": {"filled green": f">= {HIGH}", "orange ring": f"{MID}-{HIGH}",
+                                           "red cross": f"< {MID}"},
+                     "mean_ring": f"mean of the frame's samples with confidence >= {MID}"},
+            "fixations": {"how": "pupil_analysis.fixations.detect_fixations on the recorded gaze (uncorrected), "
+                                 "from 1 s before the video start", "settings": FIXATION_SETTINGS},
+            "screen_mapping": {"how": "per-frame homographies from the cached content registration "
+                                      "(screen_mapping.content_homographies); no gaze offsets",
+                               "registration": reg_info},
+            "aois": str(aois_path) if aois else None,
+            "shifts_applied": {"screen_recording": {"screen_time = pupil_time + offset_s": screen_off,
+                                                    "extra_delay_s": world_lag}},
+            "sync_params": json.loads(sync_params_path.read_text()) if sync_params_path.exists() else None,
+        },
+    )  # fmt: skip
+
+
+if __name__ == "__main__":
+    main()

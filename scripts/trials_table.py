@@ -12,8 +12,9 @@ Eye events, counted by their start within chart shown -> submitted:
   140-300 ms on p2-p6, see its `fixation_report.csv`);
 - `n_saccades`: velocity-based (Engbert & Kliegl, `pupil_analysis.saccades`) on each eye's pye3d rotation over the
   chart window, kept when both eyes show it.
-- `frac_gaze_conf85`: fraction of Player gaze samples during the chart with confidence >= 0.85, the fixation
-  detector's floor. Low values (P06 0.60 overall) mean fixations and saccades are undercounted.
+- `frac_gaze_conf85`: fraction of Player gaze samples during the chart with confidence >= 0.85, a tracking-quality
+  measure. Low values (P06 0.60 overall) mean poor tracking, so fixations and saccades are likely undercounted.
+  (Player's fixation detector itself keeps gaze with confidence > 0.6: `scripts/check_fixation_detector.py`.)
 A chart outside the export's time range gets NaN blinks and fixations.
 """
 

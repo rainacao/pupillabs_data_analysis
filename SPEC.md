@@ -149,7 +149,7 @@ stackarea's relative tasks, which the pupil analysis drops). Columns:
   - `n_saccades`: velocity-based saccades (`pupil_analysis.saccades`, Engbert & Kliegl) detected on each eye's
     pye3d rotation over the chart window, kept when both eyes show one.
   - A chart outside the export's time range gets NaN (none on p2–p6).
-- `frac_gaze_conf85`: fraction of Player gaze during the chart at confidence ≥ 0.85 (the fixation detector's floor);
+- `frac_gaze_conf85`: fraction of Player gaze during the chart at confidence ≥ 0.85, a tracking-quality measure. (Earlier notes called 0.85 the fixation detector's floor; it is > 0.6, measured 2026-11-22 by reproducing Player's fixations, see "Raw-gaze task videos".)
 - the six TLX ratings from the TLX slide after that chart (performance-scale direction: see above).
 
 Eye-event rates over all charts (per s):
@@ -301,6 +301,38 @@ It shows each chart as it was on screen when submitted, with whatever the partic
   The question is cropped out; the label gives the chosen option ✓/✗ and the stroke count (erased in brackets).
   - On p2 line/trends, one stroke runs past the right margin.
 - Uncropped full-resolution frames: `<pid>_final_charts/<block>-<task>.png`.
+
+## Raw-gaze task videos (`scripts/raw_gaze_video.py`, `pupil_analysis/fixations.py`)
+
+Requested 2026-11-22 for qualitative coding: the AOI videos without the extra processing.
+- `scripts/render_raw_gaze_videos.sh p2 p3 p4 p5 p6` writes `recordings/<pid>/videos_raw/<pid>_<block>-<task>_raw.mp4`.
+- Default tasks are the value-identification charts: line/value, area/value, stackarea/value-absolute and
+  stackarea/value-relative. Set `TASKS=...` for others.
+- The layout is the world camera | screen recording, a status strip, and an annotation timeline (pen-down
+  intervals, with erased strokes hatched, plus the answer click). There is no pupil trace and no AOI band.
+
+Decisions:
+- **Gaze is uncorrected.** It is Pupil Capture's recorded gaze with no validation offset and no cross drift. The
+  screen panel maps it with the same per-frame content-registration homographies (geometry, not a gaze correction).
+  These exist on chart frames only.
+- **Confidence is encoded on every sample.**
+  - ≥ 0.8: filled green.
+  - 0.6–0.8: orange ring.
+  - < 0.6: red ×.
+  - The mean ring averages samples ≥ 0.6 and is coloured by their mean confidence.
+  - The strip prints the frame's mean confidence and the share of samples below 0.6.
+  - All samples are drawn (`--gaze-min-confidence 0`).
+- **Fixations are re-detected on the recorded gaze.** Player's `fixations.csv` comes from Player's post-hoc gaze
+  mapping. Uncorrected, it sits far from the recorded gaze, so the rings would not match the drawn dots.
+  Measured over the whole recording, matched samples at confidence ≥ 0.8, recorded vs Player gaze in world px
+  (median / 90th percentile): p2 41/112, p3 627/2003, p4 287/310, p5 181/206, p6 118/304.
+  - `pupil_analysis.fixations` reimplements Player's dispersion-duration detector (3D gaze-angle dispersion,
+    binary search for the end) with Player's settings: 1.01°, 140–300 ms, confidence > 0.6.
+  - The check is `scripts/check_fixation_detector.py`, run on Player's own gaze for p4: 2409/2409 fixation starts
+    match Player and 2393 durations are identical. The other 16 are longer: Player's sample lists are not always
+    time-sorted, and it takes duration = last − first sample. At confidence > 0.85 it finds 2418 fixations and
+    matches 98.8%, so Player's floor is 0.6.
+  - Fixation numbers restart at 1 in each video.
 
 ## Synced task video (`scripts/sync_video.py`)
 
