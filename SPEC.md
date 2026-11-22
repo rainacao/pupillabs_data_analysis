@@ -363,6 +363,14 @@ Decisions:
     time-sorted, and it takes duration = last − first sample. At confidence > 0.85 it finds 2418 fixations and
     matches 98.8%, so Player's floor is 0.6.
   - Fixation numbers restart at 1 in each video.
+- **Corrected version for comparison** (`--corrected`; `CORRECTED=1 scripts/render_raw_gaze_videos.sh ...` writes
+  `videos_corrected/<pid>_<block>-<task>_corrected.mp4`). Same videos, with the AOI videos' corrections:
+  - the validation offset;
+  - plus the per-task cross drift where it was applied (p4–p6; turned off by the participant gate for p2/p3).
+  - Fixations are shifted by the correction at their start.
+  - The world-panel label prints the offsets.
+  - Checked against `<pid>_gaze_screen.csv` (p4 line/value, p2 area/value): the mapped screen positions are
+    identical (max difference 0 px).
 
 ## Synced task video (`scripts/sync_video.py`)
 

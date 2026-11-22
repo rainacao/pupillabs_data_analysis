@@ -62,7 +62,9 @@ from sync_video import (
 )
 
 from pupil_analysis.aoi import aois_from_frame, color_bgr, draw_aois, label_points
+from pupil_analysis.drift import apply_offsets
 from pupil_analysis.fixations import detect_fixations, gaze_3d
+from pupil_analysis.gaze import correct_gaze, validation_offsets
 from pupil_analysis.io import load_frame_lookup, load_gaze, load_pldata
 from pupil_analysis.provenance import write_record
 from pupil_analysis.surface import load_intrinsics, map_points
@@ -120,6 +122,39 @@ def conf_legend(img, x0: int, y0: int) -> None:
             cv2.line(img, (cx - 5, cy - 5), (cx + 5, cy + 5), col, 2, cv2.LINE_AA)
             cv2.line(img, (cx - 5, cy + 5), (cx + 5, cy - 5), col, 2, cv2.LINE_AA)
         put(img, txt, (cx + 18, cy + 6), 0.55, (255, 255, 255), 1)
+
+
+def apply_corrections(rec: Path, pdir: Path, block: str, task: str, gaze: pd.DataFrame, fixations: pd.DataFrame,
+                      chart_start: float) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, object]]:  # fmt: skip
+    """The corrections of the AOI videos and the screen mapping (`sync_video.py`, `screen_mapping.py`).
+
+    1. Validation offset: median gaze - marker at each Pupil Capture validation (confidence >= 0.8), interpolated
+       in time (`pupil_analysis.gaze`).
+    2. Fixation-cross drift for this task, where `<pid>_drift_offsets.csv` has it applied: the per-task and
+       per-participant guards turned it off for p2 and p3 (`pupil_analysis.drift`, SPEC.md).
+    Fixations get the same shifts at their start time. Returns the corrected gaze, the fixations and a summary.
+    """
+    off = validation_offsets(rec, load_gaze(rec, min_confidence=0.8, source="recorded"))
+    gaze = correct_gaze(gaze, off)
+    fixations = correct_gaze(fixations, off, t_col="start")
+    vdx, vdy = float(np.interp(chart_start, off.t, off.dx)) * 1280, float(np.interp(chart_start, off.t, off.dy)) * 720
+    drift = pd.read_csv(pdir / f"{pdir.name}_drift_offsets.csv")
+    d = drift[(drift.block == block) & (drift.task == task)]
+    applied = bool(len(d)) and bool(d.applied.iloc[0])
+    gaze = apply_offsets(gaze, drift)
+    fixations = apply_offsets(fixations, drift, t_col="start")
+    label = f"validation offset ({vdx:+.0f}, {vdy:+.0f} px)"
+    if applied:
+        label += f" + cross drift ({d.dx_px.iloc[0]:+.0f}, {d.dy_px.iloc[0]:+.0f} px)"
+    else:
+        label += ", no cross drift"
+    return gaze, fixations, {
+        "label": label, "validation_offset_px_at_chart_onset": [round(vdx, 1), round(vdy, 1)],
+        "cross_drift_applied": applied,
+        "cross_drift_px": [float(d.dx_px.iloc[0]), float(d.dy_px.iloc[0])] if applied else None,
+        "cross_drift_reason": str(d.reason.iloc[0]) if len(d) and "reason" in d else None,
+        "sign": "px subtracted from the gaze; +y = gaze above the target",
+    }  # fmt: skip
 
 
 def raw_fixations(rec: Path, t0: float, t1: float) -> pd.DataFrame:
@@ -198,8 +233,13 @@ def main() -> None:
     ap.add_argument("task", help="task name as in the study, e.g. value or value-absolute")
     ap.add_argument("--pad", type=float, default=1.0, help="seconds before the cross and after the chart")
     ap.add_argument("--gaze-min-confidence", type=float, default=0.0, help="drop gaze below this (default 0: all)")
-    ap.add_argument("--out-dir", default="videos_raw", help="output folder, relative to the participant folder")
+    ap.add_argument("--out-dir", help="output folder, relative to the participant folder (default videos_raw, or "
+                    "videos_corrected with --corrected)")  # fmt: skip
+    ap.add_argument("--corrected", action="store_true",
+                    help="apply the gaze corrections of the AOI videos (validation offset + cross drift where kept)")  # fmt: skip
     args = ap.parse_args()
+    kind = "corrected" if args.corrected else "raw"
+    args.out_dir = args.out_dir or f"videos_{kind}"
     pdir: Path = args.participant_dir
     pid = pdir.name
     rec = next(p.parent for p in pdir.glob("*/info.player.json"))
@@ -227,6 +267,11 @@ def main() -> None:
     # raw recorded gaze, every confidence (no validation offset, no drift)
     gaze = load_gaze(rec, min_confidence=args.gaze_min_confidence, source="recorded")
     gaze = gaze[gaze.frame.isin(w_idx)]
+    fixations = raw_fixations(rec, t_start - 1.0, t_end)
+    correction: dict[str, object] = {}
+    if args.corrected:
+        gaze, fixations, correction = apply_corrections(rec, pdir, args.block, args.task, gaze, fixations, chart[0])
+        print(f"correction: {correction['label']}")
     # mapped onto the screen with the cached content registration (geometry only)
     screen_video = pdir / f"{pid}_screen.mov"
     content_wh = screen_content_size(screen_video)
@@ -238,8 +283,6 @@ def main() -> None:
     scale = TOP_H / content_wh[1]
     by_frame = {int(d.frame.iloc[0]): d for _, d in gaze.groupby("frame")}
     hom_frames = set(homs.world_index.astype(int))
-
-    fixations = raw_fixations(rec, t_start - 1.0, t_end)
 
     aois_path = pdir / f"{pid}_aois.csv"
     aois = []
@@ -254,7 +297,7 @@ def main() -> None:
     frame_h = TOP_H + STRIP_H + TL_H
     out_dir = pdir / args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / f"{pid}_{args.block}-{args.task}_raw.mp4"
+    out = out_dir / f"{pid}_{args.block}-{args.task}_{kind}.mp4"
     writer = cv2.VideoWriter(str(out), cv2.VideoWriter.fourcc(*"avc1"), FPS, (width, frame_h))
     world = WorldFrames(rec)
     screen = ScreenFrames(screen_video, t_start - world_lag + screen_off, len(T), (screen_w, TOP_H), content_wh)
@@ -292,8 +335,11 @@ def main() -> None:
                 for f in fx.dropna(subset=["sx"]).to_dict("records"):
                     draw_fixation(sf, f["sx"] * scale, f["sy"] * scale, f["id"], 0.8)
             frame[:TOP_H, 1280:] = sf
-            boxed_label(frame, f"world camera + raw gaze, no correction  (frame {wi})", (12, 30))
-            boxed_label(frame, "screen recording + raw gaze mapped" + (" + AOIs" if aois else ""), (1292, TOP_H - 16))
+            world_note = f"corrected gaze: {correction['label']}" if correction else "raw gaze, no correction"
+            boxed_label(frame, f"world camera + {world_note}  (frame {wi})", (12, 30))
+            boxed_label(
+                frame, f"screen recording + {kind} gaze mapped" + (" + AOIs" if aois else ""), (1292, TOP_H - 16)
+            )
 
             # strip
             y0 = TOP_H
@@ -349,13 +395,15 @@ def main() -> None:
             "video": out,
             "task": {"block": args.block, "task": args.task, "chart_pupil_s": chart, "fixation_cross_pupil_s": cross_t},
             "window": {"start_pupil_s": t_start, "end_pupil_s": t_end, "pad_s": args.pad, "fps": FPS, "frames": len(T)},
-            "gaze": {"source": "recorded (Pupil Capture gaze.pldata)", "corrected": False,
+            "gaze": {"source": "recorded (Pupil Capture gaze.pldata)", "corrected": bool(correction),
+                     "correction": correction or None,
                      "min_confidence": args.gaze_min_confidence,
                      "confidence_levels": {"filled green": f">= {HIGH}", "orange ring": f"{MID}-{HIGH}",
                                            "red cross": f"< {MID}"},
                      "mean_ring": f"mean of the frame's samples with confidence >= {MID}"},
             "fixations": {"how": "pupil_analysis.fixations.detect_fixations on the recorded gaze (uncorrected), "
-                                 "from 1 s before the video start", "settings": FIXATION_SETTINGS},
+                                 "from 1 s before the video start; with --corrected, each fixation is shifted by "
+                                 "the correction at its start", "settings": FIXATION_SETTINGS},
             "screen_mapping": {"how": "per-frame homographies from the cached content registration "
                                       "(screen_mapping.content_homographies); no gaze offsets",
                                "registration": reg_info},
