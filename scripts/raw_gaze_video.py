@@ -13,6 +13,10 @@ Gaze options (one at most):
 - `--next-correction`: one offset per task that puts the last fixation before the Next press on the Next button
   (`pupil_analysis.next_button`; the fixation must end <= NEXT_MAX_GAP_S before the press), on the raw gaze
   (`videos_next_corrected`).
+- `--eyes auto|0|1|01` (+ `--smooth-ms`, default 100): the chosen eye(s) only, each pupil sample mapped with its eye's
+  monocular model, samples below 0.6 dropped, kept eyes averaged and smoothed with a centred running median
+  (`pupil_analysis.eye_gaze`; `videos_eye_smoothed`). `auto` drops an eye with < 90% of samples >= 0.8 over the
+  task. Fixations are detected on the same kept-eye gaze, before smoothing.
 
 By default, unlike `scripts/sync_video.py`, the gaze is **not corrected**: Pupil Capture's recorded gaze as it is, with neither
 the validation offset nor the fixation-cross drift. There is no pupil trace and no AOI band.
@@ -72,6 +76,7 @@ from sync_video import (
 
 from pupil_analysis.aoi import aois_from_frame, color_bgr, draw_aois, label_points
 from pupil_analysis.drift import apply_offsets
+from pupil_analysis.eye_gaze import combine, eye_gaze, select_eyes
 from pupil_analysis.fixations import detect_fixations, gaze_3d
 from pupil_analysis.gaze import correct_gaze, validation_offsets
 from pupil_analysis.io import load_frame_lookup, load_gaze, load_pldata
@@ -89,6 +94,8 @@ FIXATION_SETTINGS = {
     "max_duration_s": 0.30,
     "min_confidence": 0.6,
 }  # Pupil Player's, from exports/*/fixation_report.csv and the check
+EYE_GOOD_CONF, EYE_MIN_GOOD_FRAC = 0.8, 0.9  # --eyes auto: drop an eye with < 90% of samples >= 0.8 (hand-set)
+EYE_GRID_HZ = 120  # --eyes: common grid for the kept eyes (eye cameras run at ~124 Hz)
 NEXT_MAX_GAP_S = 1.0  # --next-correction: the fixation must end at most this long before the press (hand-set)
 
 
@@ -195,6 +202,36 @@ def apply_next_correction(pdir: Path, block: str, task: str, gaze: pd.DataFrame,
                              "sign": "subtracted from the gaze; dx_px/dy_px in world px, +y = gaze above the button"}  # fmt: skip
 
 
+def eye_selected_gaze(rec: Path, t_start: float, t_end: float, task_window: tuple[float, float], mode: str,
+                      smooth_s: float, world_ts: np.ndarray) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:  # fmt: skip
+    """Gaze from the chosen eye(s), each mapped with its own monocular model (`pupil_analysis.eye_gaze`).
+
+    `mode` "auto": keep the eyes with >= EYE_MIN_GOOD_FRAC of samples at confidence >= EYE_GOOD_CONF over
+    `task_window` (fixation cross start -> chart end); otherwise "0", "1" or "01". Samples below MID confidence are
+    dropped (not drawn, not used). Kept eyes are averaged on an EYE_GRID_HZ grid and smoothed with a centred running
+    median over `smooth_s`. Fixations are detected on the unsmoothed kept-eye gaze.
+    """
+    K, D = load_intrinsics(rec)
+    eg = eye_gaze(rec, K, D, t_start - 1.0, t_end + 1.0)
+    sel = select_eyes(eg, pd.DataFrame([{"start": task_window[0], "end": task_window[1]}]), EYE_GOOD_CONF,
+                      EYE_MIN_GOOD_FRAC).iloc[0]  # fmt: skip
+    eyes = str(sel.eyes) if mode == "auto" else mode
+    g = combine(eg, eyes, t_start, t_end, MID, EYE_GRID_HZ, smooth_s).dropna(subset=["x"])
+    g["frame"] = np.clip(np.searchsorted(world_ts, g.timestamp.to_numpy(), side="right") - 1, 0, len(world_ts) - 1)
+    unsmoothed = combine(eg, eyes, t_start - 1.0, t_end, MID, EYE_GRID_HZ, 0).dropna(subset=["x"])
+    fix = detect_fixations(unsmoothed, **FIXATION_SETTINGS)
+    fix = fix.assign(id=np.arange(1, len(fix) + 1))
+    names = {"0": "eye 0 only", "1": "eye 1 only", "01": "both eyes"}
+    frac = f"conf>={EYE_GOOD_CONF}: eye0 {sel.good_frac_0:.0%}, eye1 {sel.good_frac_1:.0%}"
+    label = f"{names[eyes]} ({frac}), {smooth_s * 1000:.0f} ms median"
+    return g, fix, {"method": "eye_select", "label": label, "mode": mode, "eyes": eyes,
+                    "good_frac_eye0": round(float(sel.good_frac_0), 3), "good_frac_eye1": round(float(sel.good_frac_1), 3),
+                    "auto_rule": f"keep eyes with >= {EYE_MIN_GOOD_FRAC:.0%} of samples at confidence >= {EYE_GOOD_CONF} "
+                                 "over fixation cross start -> chart end",
+                    "auto_choice": str(sel.eyes), "min_confidence": MID, "grid_hz": EYE_GRID_HZ,
+                    "smooth_median_s": smooth_s, "offsets": "none (monocular models as calibrated)"}  # fmt: skip
+
+
 def out_dir_path(pdir: Path, name: str) -> Path:
     out = pdir / name
     out.mkdir(parents=True, exist_ok=True)
@@ -285,8 +322,13 @@ def main() -> None:
     corr.add_argument("--next-correction", action="store_true",
                       help="shift the raw gaze so the last fixation before the Next press is on the Next button "
                            "(videos_next_corrected)")  # fmt: skip
+    corr.add_argument("--eyes", choices=["auto", "0", "1", "01"],
+                      help="gaze from the chosen eye(s) only, each eye with its own monocular model, smoothed "
+                           "(videos_eye_smoothed); auto drops an eye whose confidence is poor in this task")  # fmt: skip
+    ap.add_argument("--smooth-ms", type=float, default=100.0, help="with --eyes: running-median window (ms)")
     args = ap.parse_args()
-    kind = "corrected" if args.corrected else "next_corrected" if args.next_correction else "raw"
+    kind = ("corrected" if args.corrected else "next_corrected" if args.next_correction else
+            "eye_smoothed" if args.eyes else "raw")  # fmt: skip
     args.out_dir = args.out_dir or f"videos_{kind}"
     pdir: Path = args.participant_dir
     pid = pdir.name
@@ -316,7 +358,12 @@ def main() -> None:
     gaze = load_gaze(rec, min_confidence=args.gaze_min_confidence, source="recorded")
     gaze = gaze[gaze.frame.isin(w_idx)]
     fixations = raw_fixations(rec, t_start - 1.0, t_end)
-    correction: dict[str, object] = {}
+    correction: dict[str, Any] = {}
+    if args.eyes:
+        gaze, fixations, correction = eye_selected_gaze(rec, t_start, t_end, (cross_t[0], chart[1]), args.eyes,
+                                                        args.smooth_ms / 1000, world_ts)  # fmt: skip
+        gaze = gaze[gaze.frame.isin(w_idx)]
+        print(f"gaze: {correction['label']}")
     if args.corrected:
         gaze, fixations, correction = apply_corrections(rec, pdir, args.block, args.task, gaze, fixations, chart[0])
         print(f"correction: {correction['label']}")
@@ -389,6 +436,8 @@ def main() -> None:
                     draw_fixation(sf, f["sx"] * scale, f["sy"] * scale, f["id"], 0.8)
             frame[:TOP_H, 1280:] = sf
             world_note = f"corrected gaze: {correction['label']}" if correction else "raw gaze, no correction"
+            if correction.get("method") == "eye_select":
+                world_note = f"gaze: {correction['label']}"
             if correction.get("method") == "next_button":
                 world_note = correction["label"] if correction.get("applied") else f"raw gaze: {correction['label']}"
             boxed_label(frame, f"world camera + {world_note}  (frame {wi})", (12, 30))
@@ -450,7 +499,8 @@ def main() -> None:
             "video": out,
             "task": {"block": args.block, "task": args.task, "chart_pupil_s": chart, "fixation_cross_pupil_s": cross_t},
             "window": {"start_pupil_s": t_start, "end_pupil_s": t_end, "pad_s": args.pad, "fps": FPS, "frames": len(T)},
-            "gaze": {"source": "recorded (Pupil Capture gaze.pldata)", "corrected": bool(correction),
+            "gaze": {"source": ("per-eye monocular mapping of pupil.pldata (pupil_analysis.eye_gaze)" if args.eyes
+                                else "recorded (Pupil Capture gaze.pldata)"), "corrected": bool(correction),
                      "correction": correction or None,
                      "min_confidence": args.gaze_min_confidence,
                      "confidence_levels": {"filled green": f">= {HIGH}", "orange ring": f"{MID}-{HIGH}",

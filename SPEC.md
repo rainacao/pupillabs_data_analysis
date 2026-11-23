@@ -398,6 +398,47 @@ Decisions:
   - Reading: the last fixation is not reliably on Next. People can press it without looking, or look back at the
     chart or their hand. p5 stackarea's last fixation is low on the plot in the raw gaze, and the offset there is
     189 px. Treat these videos as an exploration of the idea, not as a calibration.
+- **Eye-selected, smoothed version** (`--eyes auto|0|1|01`, `--smooth-ms` 100; `EYES=auto
+  scripts/render_raw_gaze_videos.sh p2` writes `videos_eye_smoothed/`). Tried on p2 first.
+  - Problem: Capture's recorded gaze mixes binocular (`gaze.3d.01.`, 77% on p2) and monocular samples (eye 0
+    13%, eye 1 10%) whenever an eye's confidence drops. On p2 the stream switches 7.3 times/s during charts. The
+    three come from different models: on p2, eye-0-only − eye-1-only gaze = (−94, +30) world px (median |d| 119);
+    binocular − eye-1-only = (−110, −62). So the drawn gaze jumps by ~100 px.
+  - `pupil_analysis/eye_gaze.py`: each 3D pupil sample mapped with its own eye's monocular model of the calibration
+    in force (`calibration.result.v2` params; eye 0 = `right_model`, eye 1 = `left_model`; gaze point = sphere
+    centre + 500 mm × pupil normal → scene camera → world intrinsics). Reproduces Capture's recorded monocular gaze
+    exactly (p2: 46167 samples, median 0 px). The 232 that differ (0.5%) are all in the 1.6 s while the in-session
+    calibration was computed, before any task.
+  - Eye choice per task (cross start → chart end). `auto` drops an eye with < 90% of samples at confidence ≥ 0.8
+    (hand-set). Samples < 0.6 of the kept eye are dropped (not drawn, not used). Kept eyes are averaged on a 120 Hz
+    grid; then a centred running median.
+  - p2 per eye: eye 1 has 96–98% of samples ≥ 0.8 in every task; eye 0 has 25–81%. `auto` → eye 1 in all 15
+    tasks. The 90% threshold does not decide anything for p2.
+  - Accuracy at the 4 validations (gaze − marker, world px; conf ≥ 0.8):
+
+    | version | validation offsets |
+    |---|---|
+    | recorded (mixed) | (−1, −44) (−5, −52) (+17, −60) (+6, −39) |
+    | recorded binocular only | (−89, −54) (−51, −46) (+62, −49) (+91, −55) |
+    | eye 0 only | (+16, +61) (+5, +83) (−132, +29) (−32, +34) |
+    | eye 1 only | (+14, +4) (+15, −16) (+21, −21) (+13, +1) |
+
+    Eye 1 only is the most accurate and the most stable. So no offset is applied to it.
+  - Smoothing window, benchmarked on p2 eye 1 during the charts (median / p99 sample-to-sample step, world px):
+    none 1.44 / 44.3; 25 ms 1.06 / 41.7; 50 ms 0.89 / 38.7; 100 ms 0.67 / 38.2; 150 ms 0.50 / 36.4;
+    250 ms 0.35 / 34.0.
+    - 100 ms chosen: a centred median keeps any plateau longer than half its window, so every fixation
+      (≥ 140 ms) survives, and the jitter halves while saccade steps stay.
+  - Fixations are detected on the kept-eye gaze before smoothing (its `gaze_point_3d`).
+  - Answer-click check on p2 (all 15 tasks; median mapped gaze 0.3 s before the click vs the chosen option):
+
+    | version | median distance | on the option |
+    |---|---|---|
+    | raw | 895 px | 0/15 |
+    | standard (validation offset) | 675 px | 0/15 |
+    | eye 1 smoothed | 212 px | 1/15 (and 5 px, 26 px, 80 px on three others) |
+
+    p2's earlier "not on the option at the click" was mostly the eye-mixing artifact.
 
 ## Synced task video (`scripts/sync_video.py`)
 
