@@ -119,6 +119,38 @@ def cross_targets(timeline: pd.DataFrame, video: Path, screen_wh, screen_off: fl
     return pd.DataFrame(rows)
 
 
+def find_cross(rec: Path, lookup: pd.DataFrame, homs: pd.DataFrame, targets: pd.DataFrame, K: np.ndarray,
+               D: np.ndarray) -> pd.DataFrame:  # fmt: skip
+    """The fixation cross in each world frame of each task's cross window (`pupil_analysis.drift.cross_positions`).
+
+    The search starts at the cross sent into the world image through a chart frame GUESS_AFTER_S into the chart (the
+    first chart frames still show the cross: world-camera lag). Returns `world_index`, `cx`, `cy` (undistorted px).
+    """
+    ts = lookup.timestamp.to_numpy()
+    hom_t = ts[homs.world_index.to_numpy()]
+    guesses = []
+    for w in targets.to_dict("records"):
+        k = np.flatnonzero(hom_t >= w["chart_start"] + GUESS_AFTER_S)
+        H = homs.H.iloc[k[0]] if len(k) and hom_t[k[0]] < w["chart_end"] else None
+        guesses.append(apply_h(np.linalg.inv(H), np.array([[w["target_x"], w["target_y"]]]))[0]
+                       if H is not None else (np.nan, np.nan))  # fmt: skip
+    targets = targets.assign(guess_x=[g[0] for g in guesses], guess_y=[g[1] for g in guesses])
+    print("finding the fixation cross in the world video ...")
+    return cross_positions(rec / "world.mp4", lookup.video_frame.to_numpy(), ts, targets, K, D)
+
+
+def cached_cross(pdir: Path, rec: Path, timeline: pd.DataFrame, homs: pd.DataFrame, K: np.ndarray, D: np.ndarray,
+                 screen_wh, screen_off: float) -> tuple[pd.DataFrame, pd.DataFrame]:  # fmt: skip
+    """(`cross_targets`, cross positions), the positions cached in `<pid>_cross_positions.csv`."""
+    targets = cross_targets(timeline, pdir / f"{pdir.name}_screen.mov", screen_wh, screen_off)
+    cache = pdir / f"{pdir.name}_cross_positions.csv"
+    if cache.exists():
+        return targets, pd.read_csv(cache)
+    positions = find_cross(rec, load_frame_lookup(rec), homs, targets, K, D)
+    positions.to_csv(cache, index=False)
+    return targets, positions
+
+
 def click_check(timeline: pd.DataFrame, gs: pd.DataFrame, aois: pd.DataFrame, x: str = "sx", y: str = "sy"):
     """Check D: per answer click, the median mapped gaze over CLICK_WINDOW_S before it vs the chosen option's box.
 
@@ -405,17 +437,8 @@ def main() -> None:
         # 5b. per-task drift: find the cross in the world image, measure gaze - cross, subtract it for the task.
         # The search starts at the cross sent into the world image through a chart frame GUESS_AFTER_S into the
         # chart (the first chart frames still show the cross: world-camera lag).
-        ts = lookup.timestamp.to_numpy()
-        hom_t = ts[homs.world_index.to_numpy()]
-        guesses = []
-        for w in targets.to_dict("records"):
-            k = np.flatnonzero(hom_t >= w["chart_start"] + GUESS_AFTER_S)
-            H = homs.H.iloc[k[0]] if len(k) and hom_t[k[0]] < w["chart_end"] else None
-            guesses.append(apply_h(np.linalg.inv(H), np.array([[w["target_x"], w["target_y"]]]))[0]
-                           if H is not None else (np.nan, np.nan))  # fmt: skip
-        targets = targets.assign(guess_x=[g[0] for g in guesses], guess_y=[g[1] for g in guesses])
-        print("finding the fixation cross in the world video ...")
-        positions = cross_positions(rec / "world.mp4", lookup.video_frame.to_numpy(), ts, targets, K, D)
+        positions = find_cross(rec, lookup, homs, targets, K, D)
+        positions.to_csv(pdir / f"{pid}_cross_positions.csv", index=False)
         drift = guard_offsets(cross_offsets(gaze_c, targets, positions, K, D))
         ok = drift.dropna(subset=["dx"])
         print(f"drift correction: {len(ok)}/{len(drift)} tasks; offset (world px, +y up) median "

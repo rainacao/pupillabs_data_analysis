@@ -13,6 +13,8 @@ Gaze options (one at most):
 - `--next-correction`: one offset per task that puts the last fixation before the Next press on the Next button
   (`pupil_analysis.next_button`; the fixation must end <= NEXT_MAX_GAP_S before the press), on the raw gaze
   (`videos_next_corrected`).
+- `--auto-gaze`: what `scripts/choose_gaze.py` chose for the participant (eye(s), validation offset, cross drift,
+  smoothing, each only where it helped), listed in the title bar (`videos_cleaned`).
 - `--eyes auto|0|1|01` (+ `--smooth-ms`, default 100): the chosen eye(s) only, each pupil sample mapped with its eye's
   monocular model, samples below 0.6 dropped, kept eyes averaged and smoothed with a centred running median
   (`pupil_analysis.eye_gaze`; `videos_eye_smoothed`). `auto` drops an eye with < 90% of samples >= 0.8 over the
@@ -87,7 +89,7 @@ from pupil_analysis.surface import load_intrinsics, map_points
 HIGH, MID = 0.8, 0.6  # confidence levels (see the docstring)
 GREEN, ORANGE, RED = (60, 200, 0), (0, 140, 255), (40, 40, 230)  # BGR
 FIX_BGR = (0, 230, 255)  # yellow, as in sync_video.py
-STRIP_H, TL_H = 130, 120
+STRIP_H, TL_H, TITLE_H = 130, 120, 96
 FIXATION_SETTINGS = {
     "max_dispersion_deg": 1.01,
     "min_duration_s": 0.14,
@@ -232,6 +234,76 @@ def eye_selected_gaze(rec: Path, t_start: float, t_end: float, task_window: tupl
                     "smooth_median_s": smooth_s, "offsets": "none (monocular models as calibrated)"}  # fmt: skip
 
 
+def auto_gaze(rec: Path, pdir: Path, block: str, task: str, t_start: float, t_end: float,
+              task_window: tuple[float, float], world_ts: np.ndarray) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:  # fmt: skip
+    """The cleaned gaze chosen by `scripts/choose_gaze.py` (`<pid>_gaze_choice.json`).
+
+    Eye(s) mapped with their monocular models, samples below MID dropped; then the validation offset and this task's
+    cross drift where the choice keeps them; then the running median where the choice applies smoothing.
+    Fixations are detected on the same gaze before smoothing and get the same offsets.
+    """
+    choice = json.loads((pdir / f"{pdir.name}_gaze_choice.json").read_text())
+    ch, sm, dr = choice["chosen"], choice["smoothing"], choice["cross_drift"]
+    eyes = ch["eyes"]
+    K, D = load_intrinsics(rec)
+    eg = eye_gaze(rec, K, D, t_start - 2.0, t_end + 1.0)
+
+    def build(smooth_s: float, t0: float) -> pd.DataFrame:
+        g = combine(eg, eyes, t0, t_end, MID, EYE_GRID_HZ, smooth_s).dropna(subset=["x"])
+        g["frame"] = np.clip(np.searchsorted(world_ts, g.timestamp.to_numpy(), side="right") - 1, 0, len(world_ts) - 1)
+        return g
+
+    gaze, unsmoothed = build(float(sm["median_s"]), t_start), build(0.0, t_start - 1.0)
+    names = {"0": "eye 0", "1": "eye 1"}
+    good = choice["eye_good_share"]
+    if eyes == "01":
+        steps = ["both eyes, each mapped on its own and averaged"]
+    else:
+        other = "1" if eyes == "0" else "0"
+        why = (f"low confidence, {good[other]:.0%} of samples >= 0.8" if other not in choice["candidate_eyes"]
+               else "less accurate at the answer clicks")  # fmt: skip
+        steps = [f"{names[eyes]} only ({names[other]} dropped: {why})"]
+    steps.append(f"samples < {MID} confidence dropped")
+    if ch["validation_offset"]:
+        off = pd.DataFrame(choice["validation_offsets"])
+        gaze, unsmoothed = correct_gaze(gaze, off), correct_gaze(unsmoothed, off)
+        vdx = float(np.interp(task_window[1], off.t, off.dx)) * 1280
+        vdy = float(np.interp(task_window[1], off.t, off.dy)) * 720
+        steps.append(f"validation offset ({vdx:+.0f}, {vdy:+.0f} px)")
+    drift_px = None
+    if dr["kept"]:
+        row = [t for t in dr["tasks"] if t["block"] == block and t["task"] == task]
+        if row and row[0]["applied"]:
+            r = row[0]
+            o = pd.DataFrame([{"dx": r["dx"], "dy": r["dy"], "cross_start": task_window[0],
+                               "chart_end": task_window[1], "applied": True}])  # fmt: skip
+            gaze, unsmoothed = apply_offsets(gaze, o), apply_offsets(unsmoothed, o)
+            drift_px = (r["dx_px"], r["dy_px"])
+            steps.append(f"cross drift ({r['dx_px']:+.0f}, {r['dy_px']:+.0f} px)")
+    if sm["applied"]:
+        steps.append(f"smoothing: {sm['median_s'] * 1000:.0f} ms running median")
+    fix = detect_fixations(unsmoothed, **FIXATION_SETTINGS)
+    fix = fix.assign(id=np.arange(1, len(fix) + 1))
+    if not ch["validation_offset"]:
+        steps.append("no validation offset (not needed)")
+    if drift_px is None:
+        steps.append("no cross drift" + ("" if dr["kept"] else " (did not help)"))
+    if not sm["applied"]:
+        steps.append("no smoothing (not needed)")
+    return gaze, fix, {"method": "auto", "label": "; ".join(steps), "steps": steps, "choice": ch,
+                       "cross_drift_px": drift_px, "smoothing": sm}  # fmt: skip
+
+
+def title_bar(width: int, pid: str, block: str, task: str, steps: list[str]) -> np.ndarray:
+    """Top bar: participant and task in large type, then the gaze correction steps applied to this video."""
+    img = np.full((TITLE_H, width, 3), 40, np.uint8)
+    name = f"P{int(pid.lstrip('p')):02d}" if pid.lstrip("p").isdigit() else pid
+    put(img, f"{name}   {block} / {task}", (16, 42), 1.25, (255, 255, 255), 3)
+    put(img, "gaze corrections: " + ("; ".join(steps) if steps else "none (raw recorded gaze)"), (16, 80), 0.68,
+        (225, 225, 225), 2)  # fmt: skip
+    return img
+
+
 def out_dir_path(pdir: Path, name: str) -> Path:
     out = pdir / name
     out.mkdir(parents=True, exist_ok=True)
@@ -325,10 +397,13 @@ def main() -> None:
     corr.add_argument("--eyes", choices=["auto", "0", "1", "01"],
                       help="gaze from the chosen eye(s) only, each eye with its own monocular model, smoothed "
                            "(videos_eye_smoothed); auto drops an eye whose confidence is poor in this task")  # fmt: skip
+    corr.add_argument("--auto-gaze", action="store_true",
+                      help="the cleaned gaze chosen by scripts/choose_gaze.py: eye(s), offsets and smoothing as "
+                           "needed (videos_cleaned)")  # fmt: skip
     ap.add_argument("--smooth-ms", type=float, default=100.0, help="with --eyes: running-median window (ms)")
     args = ap.parse_args()
     kind = ("corrected" if args.corrected else "next_corrected" if args.next_correction else
-            "eye_smoothed" if args.eyes else "raw")  # fmt: skip
+            "eye_smoothed" if args.eyes else "cleaned" if args.auto_gaze else "raw")  # fmt: skip
     args.out_dir = args.out_dir or f"videos_{kind}"
     pdir: Path = args.participant_dir
     pid = pdir.name
@@ -362,6 +437,11 @@ def main() -> None:
     if args.eyes:
         gaze, fixations, correction = eye_selected_gaze(rec, t_start, t_end, (cross_t[0], chart[1]), args.eyes,
                                                         args.smooth_ms / 1000, world_ts)  # fmt: skip
+        gaze = gaze[gaze.frame.isin(w_idx)]
+        print(f"gaze: {correction['label']}")
+    if args.auto_gaze:
+        gaze, fixations, correction = auto_gaze(rec, pdir, args.block, args.task, t_start, t_end,
+                                                (cross_t[0], chart[1]), world_ts)  # fmt: skip
         gaze = gaze[gaze.frame.isin(w_idx)]
         print(f"gaze: {correction['label']}")
     if args.corrected:
@@ -398,7 +478,10 @@ def main() -> None:
     frame_h = TOP_H + STRIP_H + TL_H
     out_dir = out_dir_path(pdir, args.out_dir)
     out = out_dir / f"{pid}_{args.block}-{args.task}_{kind}.mp4"
-    writer = cv2.VideoWriter(str(out), cv2.VideoWriter.fourcc(*"avc1"), FPS, (width, frame_h))
+    writer = cv2.VideoWriter(str(out), cv2.VideoWriter.fourcc(*"avc1"), FPS, (width, TITLE_H + frame_h))
+    raw_steps: Any = correction.get("steps") or ([correction["label"]] if correction else [])
+    steps: list[str] = [str(x) for x in list(raw_steps)]
+    title = title_bar(width, pid, args.block, args.task, steps)
     world = WorldFrames(rec)
     screen = ScreenFrames(screen_video, t_start - world_lag + screen_off, len(T), (screen_w, TOP_H), content_wh)
     try:
@@ -436,6 +519,8 @@ def main() -> None:
                     draw_fixation(sf, f["sx"] * scale, f["sy"] * scale, f["id"], 0.8)
             frame[:TOP_H, 1280:] = sf
             world_note = f"corrected gaze: {correction['label']}" if correction else "raw gaze, no correction"
+            if correction.get("method") == "auto":
+                world_note = "cleaned gaze (steps above)"
             if correction.get("method") == "eye_select":
                 world_note = f"gaze: {correction['label']}"
             if correction.get("method") == "next_button":
@@ -485,7 +570,7 @@ def main() -> None:
             frame[TOP_H + STRIP_H :] = tl_img
             cx = to_x(t)
             cv2.line(frame, (cx, TOP_H + STRIP_H + ty0), (cx, TOP_H + STRIP_H + ty1), (0, 0, 0), 2)
-            writer.write(frame)
+            writer.write(np.vstack([title, frame]))
     finally:
         writer.release()
         world.close()
@@ -499,7 +584,8 @@ def main() -> None:
             "video": out,
             "task": {"block": args.block, "task": args.task, "chart_pupil_s": chart, "fixation_cross_pupil_s": cross_t},
             "window": {"start_pupil_s": t_start, "end_pupil_s": t_end, "pad_s": args.pad, "fps": FPS, "frames": len(T)},
-            "gaze": {"source": ("per-eye monocular mapping of pupil.pldata (pupil_analysis.eye_gaze)" if args.eyes
+            "gaze": {"source": ("per-eye monocular mapping of pupil.pldata (pupil_analysis.eye_gaze)"
+                                if args.eyes or args.auto_gaze
                                 else "recorded (Pupil Capture gaze.pldata)"), "corrected": bool(correction),
                      "correction": correction or None,
                      "min_confidence": args.gaze_min_confidence,

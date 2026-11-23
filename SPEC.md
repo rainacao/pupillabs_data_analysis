@@ -439,6 +439,30 @@ Decisions:
     | eye 1 smoothed | 212 px | 1/15 (and 5 px, 26 px, 80 px on three others) |
 
     p2's earlier "not on the option at the click" was mostly the eye-mixing artifact.
+- **Cleaned version: every correction only where needed** (`scripts/choose_gaze.py` →
+  `<pid>_gaze_choice.json`; `--auto-gaze`, `CLEANED=1 scripts/render_raw_gaze_videos.sh` → `videos_cleaned/`).
+  - A title bar on every video names the participant, the task and each step applied or skipped, with the reason.
+  - Per participant:
+    1. Eye candidates: share of chart samples ≥ 0.8 confidence ≥ 0.75 (hand-set).
+    2. Versions: each candidate eye, and both averaged. Each is tried with and without the validation offset.
+    3. Pick the one with the smallest answer-click median.
+    4. Cross drift is re-measured on that gaze, with the per-task guard and the participant gate.
+    5. Smoothing (100 ms running median) is applied if > 1% of chart samples sit > 20 px from the median-filtered
+       trace (hand-set).
+  - Cross positions are now cached (`<pid>_cross_positions.csv`, `screen_mapping.cached_cross`).
+  - Steps 3 and 4 select on the answer clicks, so the chosen click distance is not an independent check. The
+    validation offsets of the chosen eye are: p2 ≤ 29 px, p3 ~32 px (consistent, hence corrected), p4 ≤ 17 px,
+    p5 ≤ 34 px, p6 ≤ 14 px.
+
+    | | eye share ≥ 0.8 (eye 0 / eye 1) | eyes | validation offset | cross drift | smoothing (spike share) | click median: recorded → cleaned |
+    |---|---|---|---|---|---|---|
+    | p2 | 0.49 / 0.98 | 1 | no (210 → 258 with) | yes, 15 tasks (210 → 140) | yes (2.1%) | 895 → 140 px |
+    | p3 | 0.83 / 0.80 | 0 | yes (35 → 0) | no (0 → 187 with) | yes (10.7%) | 381 → 0 px |
+    | p4 | 0.99 / 0.99 | 0 | no (9 → 61 with) | no (9 → 92 with) | yes (2.4%) | 146 → 9 px |
+    | p5 | 0.96 / 0.88 | 0 | no (399 → 405 with) | yes, 15 tasks (399 → 66) | yes (2.3%) | 732 → 66 px |
+    | p6 | 0.93 / 0.30 | 0 | yes (117 → 114; marginal) | no (114 → 142 with) | yes (2.2%) | 181 → 114 px |
+
+  - Rendered: line/value, area/value, stackarea/value-absolute for p2–p6; line/range, area/range for p2, p4, p5.
 
 ## Synced task video (`scripts/sync_video.py`)
 

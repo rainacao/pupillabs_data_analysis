@@ -7,6 +7,7 @@
 #   NEXT=1 TASKS="line/value stackarea/value-absolute" scripts/render_raw_gaze_videos.sh p2 p3 p4 p5 p6
 #                                     # Next-button offset on the raw gaze -> videos_next_corrected/
 #   EYES=auto scripts/render_raw_gaze_videos.sh p2   # good eye(s) only, smoothed -> videos_eye_smoothed/
+#   CLEANED=1 scripts/render_raw_gaze_videos.sh p4   # scripts/choose_gaze.py's choice -> videos_cleaned/
 #
 # Default tasks: line/value, area/value, stackarea/value-absolute, stackarea/value-relative. Logs go to
 # <out dir>/logs/.
@@ -17,6 +18,7 @@ flag=""; default_dir=videos_raw
 if [ -n "${CORRECTED:-}" ]; then flag="--corrected"; default_dir=videos_corrected; fi
 if [ -n "${NEXT:-}" ]; then flag="--next-correction"; default_dir=videos_next_corrected; fi
 if [ -n "${EYES:-}" ]; then flag="--eyes $EYES"; default_dir=videos_eye_smoothed; fi
+if [ -n "${CLEANED:-}" ]; then flag="--auto-gaze"; default_dir=videos_cleaned; fi
 out_dir="${OUT_DIR:-$default_dir}"
 jobs="${JOBS:-3}"
 tasks="${TASKS:-line/value area/value stackarea/value-absolute stackarea/value-relative}"
