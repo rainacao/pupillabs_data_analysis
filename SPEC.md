@@ -752,3 +752,29 @@ All shifts are measured from the data. Only the parameters behind the measuremen
     - 42% of cleaned fixations match a raw one (20 ms).
 - The detector is greedy from the start of its window. Videos detect from 1 s before the video start, so a video
   that starts at a different time (`--pre-chart-s`) can split the same gaze slightly differently.
+
+### Next-aligned videos (`--next-align`; `NEXT_ALIGN=1 PRE_CHART_S=1 scripts/render_raw_gaze_videos.sh` → `videos_next_aligned/`)
+
+- User's rule: the last fixation before the Next press is on the Next button. One offset per task moves that
+  fixation onto the button's centre. It replaces the validation offset and the cross drift (applying both would
+  correct the same error twice).
+- Eye(s): the candidate set (`<pid>_gaze_choice.json`) with the smallest median gaze−marker distance at the
+  validations (not the answer clicks). Result: p2 eye 1 (18 px), p3 both (14 px), p4 eye 0 (14 px), p5 eye 0
+  (14 px), p6 eye 0 (8 px).
+- Samples < 0.6 dropped; 100 ms running median. Fixations on the unsmoothed gaze. No limit on how long before the
+  press the last fixation ended (the earlier `--next-correction` had 1 s).
+- Videos start 1 s before the chart (`--pre-chart-s 1`). The title bar wraps to 2 lines.
+- Offsets (world px, +y up) and the fixation's timing relative to the press:
+
+  | | line/value | area/value | stackarea/value-abs | line/range | area/range |
+  |---|---|---|---|---|---|
+  | p2 | (+49, +10) | (+46, +19) | (+53, −10) | (+154, +13) | (+44, −17) |
+  | p3 | (−10, +41) | (+303, +35) | (−90, +85), ended 0.6 s before | | |
+  | p4 | (−55, +46) | (+270, +20) | (−64, +42) | (+497, −52), ended 1.0 s before | (+519, +7) |
+  | p5 | (−14, −37) | (−17, −25) | (+163, −16), ended 1.6 s before | (−67, +26) | (+91, +12) |
+  | p6 | (+147, +21), ended 1.5 s before | (−47, +79) | (+40, +16), ended 0.7 s before | | |
+
+- 13 of 21 offsets are under 100 px and consistent within a participant (p2 ~(+50, 0); p5 small). The others
+  (p2 line/range, p3 area/value, p4 area/value, line/range, area/range, p5 stackarea, p6 line/value) are 150–520 px.
+  They are the size of the gap between the plot and the Next button: in those tasks the last fixation was most
+  likely on the chart, and the offset moves the whole task's gaze by that much.

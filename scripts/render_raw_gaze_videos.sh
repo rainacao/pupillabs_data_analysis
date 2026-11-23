@@ -21,6 +21,7 @@ if [ -n "${NEXT:-}" ]; then flag="--next-correction"; default_dir=videos_next_co
 if [ -n "${EYES:-}" ]; then flag="--eyes $EYES"; default_dir=videos_eye_smoothed; fi
 if [ -n "${CLEANED:-}" ]; then flag="--auto-gaze"; default_dir=videos_cleaned; fi
 if [ "${CLEANED:-}" = "next" ]; then flag="--auto-gaze --choice next"; default_dir=videos_cleaned_next; fi
+if [ -n "${NEXT_ALIGN:-}" ]; then flag="--next-align"; default_dir=videos_next_aligned; fi
 if [ -n "${PRE_CHART_S:-}" ]; then flag="$flag --pre-chart-s $PRE_CHART_S"; fi
 out_dir="${OUT_DIR:-$default_dir}"
 jobs="${JOBS:-3}"

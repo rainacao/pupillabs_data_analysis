@@ -13,26 +13,42 @@ The fixations are recomputed the way each video was rendered:
   move them, so start and duration are the same as raw).
 - eye_smoothed: `raw_gaze_video.eye_selected_gaze` with the eyes in the provenance.
 - cleaned / cleaned_next: `raw_gaze_video.auto_gaze` with the answer / Next choice.
+- next_aligned: `raw_gaze_video.next_aligned_gaze`.
 - aoi (`videos_aoi/*_sync.mp4`, `scripts/sync_video.py`): Pupil Player's exported fixations (`exports/*/fixations.csv`),
   detected on Player's post-hoc gaze.
 """
 
 import argparse
 import json
+from functools import cache
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from raw_gaze_video import auto_gaze, eye_selected_gaze, raw_fixations
-from sync_video import load_fixations
+from raw_gaze_video import auto_gaze, eye_selected_gaze, next_aligned_gaze, raw_fixations
+from screen_mapping import content_homographies
+from sync_video import load_fixations, screen_content_size
 
 from pupil_analysis.io import load_frame_lookup
+from pupil_analysis.surface import load_intrinsics
 
 ROOT = Path("recordings")
-KINDS = ["raw", "corrected", "next_corrected", "eye_smoothed", "cleaned", "cleaned_next", "aoi"]
+KINDS = ["raw", "corrected", "next_corrected", "eye_smoothed", "cleaned", "cleaned_next", "next_aligned", "aoi"]
 SOURCE = {"raw": "recorded gaze", "corrected": "recorded gaze", "next_corrected": "recorded gaze",
           "eye_smoothed": "selected eye", "cleaned": "chosen eye (answer-click fit)",
-          "cleaned_next": "chosen eye (Next fit)", "aoi": "Pupil Player export"}  # fmt: skip
+          "cleaned_next": "chosen eye (Next fit)", "next_aligned": "eye most accurate at the validations",
+          "aoi": "Pupil Player export"}  # fmt: skip
+
+
+@cache
+def mapping(pdir: Path, rec: Path) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
+    """(homographies, K, D) for the screen mapping, as the videos use them."""
+    tl = pd.read_csv(pdir / f"{pdir.name}_event_timeline.csv")
+    sync = pd.read_csv(pdir / f"{pdir.name}_sync_check.csv").groupby("clock").fitted_offset_s.first()
+    K, D = load_intrinsics(rec)
+    wh = screen_content_size(pdir / f"{pdir.name}_screen.mov")
+    homs, _, _ = content_homographies(pdir, rec, tl, K, D, wh, sync["world_video"], sync["screen_recording"])
+    return homs, K, D
 
 
 def task_times(p: dict) -> tuple[float, float, float, float, float]:
@@ -56,6 +72,9 @@ def video_fixations(kind: str, prov: dict, pdir: Path, rec: Path, frame_ts: np.n
     elif kind in ("cleaned", "cleaned_next"):
         _, f, _ = auto_gaze(rec, pdir, block, task, v0, v1, (x0, c1), frame_ts,
                             "next" if kind == "cleaned_next" else "answer")  # fmt: skip
+    elif kind == "next_aligned":
+        homs, K, D = mapping(pdir, rec)
+        _, f, _ = next_aligned_gaze(rec, pdir, block, task, v0, v1, c1, frame_ts, homs, K, D)
     else:
         f = load_fixations(rec).assign(x=np.nan, y=np.nan)
     f = f[(f.end > v0) & (f.start < v1)].copy()
