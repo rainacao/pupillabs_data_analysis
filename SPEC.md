@@ -737,3 +737,18 @@ the command, and the git commit (with an uncommitted-changes flag).
 
 All shifts are measured from the data. Only the parameters behind the measurements are set by hand
 (thresholds, crop, padding, eye-label convention).
+
+### Fixations per rendered video (`scripts/video_fixations.py`)
+
+- Writes `<video>_fixations.csv` next to each task video (the fixations it draws: id, start/end from chart onset,
+  duration, normalized position, `in_video`, `in_chart`). Adds `fixation_counts` to the video's provenance. Writes
+  `recordings/video_fixation_counts.csv`.
+- Fixation sources differ by video kind:
+  - aoi (`sync_video.py`): Pupil Player's export, detected on Player's post-hoc gaze.
+  - raw / corrected / next_corrected: the recorded gaze.
+  - cleaned / cleaned_next: the chosen eye.
+  - Same algorithm and settings, different input. Agreement during the charts (start within 30 ms):
+    - 55% of raw fixations match a Player one (median duration difference 17 ms; p4/p5 62–81%, p2/p3/p6 0–55%);
+    - 42% of cleaned fixations match a raw one (20 ms).
+- The detector is greedy from the start of its window. Videos detect from 1 s before the video start, so a video
+  that starts at a different time (`--pre-chart-s`) can split the same gaze slightly differently.
