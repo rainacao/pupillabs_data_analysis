@@ -371,6 +371,33 @@ Decisions:
   - The world-panel label prints the offsets.
   - Checked against `<pid>_gaze_screen.csv` (p4 line/value, p2 area/value): the mapped screen positions are
     identical (max difference 0 px).
+- **Next-button version** (`--next-correction`; `NEXT=1 TASKS="line/value stackarea/value-absolute"
+  scripts/render_raw_gaze_videos.sh ...` writes `videos_next_corrected/`). User's idea: participants seem to fixate
+  the Next button just before pressing it, so that fixation can serve as a calibration target.
+  - `pupil_analysis/next_button.py`. The press = end of the `graph` slide. The last fixation (re-detected on the
+    raw gaze) that starts before it and ends at most 1 s before it (hand-set, `NEXT_MAX_GAP_S`).
+  - The Next AOI's centre is mapped into that fixation's world frame (inverse homography, re-distorted).
+    offset = fixation − button. One offset per task, subtracted from the raw gaze over the whole video (no
+    validation offset, no cross drift).
+  - Each video writes `_gaze.csv` next to it (drawn gaze: normalized world `x`, `y`; screen `sx`, `sy`).
+  - `scripts/next_button_offsets.py` → `recordings/next_button_offsets.csv`: the offsets, plus a check that does
+    not use the Next button. That check is the answer click: median gaze over the 0.3 s before it vs the chosen
+    option's box, for raw / standard (validation + drift) / Next-corrected gaze.
+  - Results (line/value, stackarea/value-absolute; world px, +y = gaze above the button):
+
+    | | line/value offset | stackarea/abs offset | answer-click distance, screen px (raw → standard → Next) |
+    |---|---|---|---|
+    | p2 | (+42, −23) | (+53, −10) | 1695 → 1699 → 2173; 1691 → 1719 → 2379 (p2 not on the option at the click) |
+    | p3 | (−75, +10) | (−167, +69) | 279 → 52 → 15; 315 → 104 → 212 |
+    | p4 | (−47, +20) | (−57, +21) | 353 → 324 → 611; 290 → 229 → 593 |
+    | p5 | (−1, −86) | (+158, −103) | 882 → 1057 → 641; 668 → 146 → 1570 |
+    | p6 | not applied: last fixation 5.8 s before the press | not applied: 2.3 s | |
+
+  - The Next-button offset makes the answer-click distance worse in 6 of the 8 tasks where it was applied.
+    It often points the other way from the validation + cross correction (p4: (−47, +20) vs (+5, −24)).
+  - Reading: the last fixation is not reliably on Next. People can press it without looking, or look back at the
+    chart or their hand. p5 stackarea's last fixation is low on the plot in the raw gaze, and the offset there is
+    189 px. Treat these videos as an exploration of the idea, not as a calibration.
 
 ## Synced task video (`scripts/sync_video.py`)
 

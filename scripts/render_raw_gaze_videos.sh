@@ -4,6 +4,8 @@
 #   scripts/render_raw_gaze_videos.sh p2 p3 p4 p5 p6      # -> recordings/<pid>/videos_raw/
 #   TASKS="line/value area/trends" JOBS=3 scripts/render_raw_gaze_videos.sh p4
 #   CORRECTED=1 scripts/render_raw_gaze_videos.sh p2 p3 p4 p5 p6   # with the gaze corrections -> videos_corrected/
+#   NEXT=1 TASKS="line/value stackarea/value-absolute" scripts/render_raw_gaze_videos.sh p2 p3 p4 p5 p6
+#                                     # Next-button offset on the raw gaze -> videos_next_corrected/
 #
 # Default tasks: line/value, area/value, stackarea/value-absolute, stackarea/value-relative. Logs go to
 # <out dir>/logs/.
@@ -12,6 +14,7 @@ cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 export VIRTUAL_ENV=
 flag=""; default_dir=videos_raw
 if [ -n "${CORRECTED:-}" ]; then flag="--corrected"; default_dir=videos_corrected; fi
+if [ -n "${NEXT:-}" ]; then flag="--next-correction"; default_dir=videos_next_corrected; fi
 out_dir="${OUT_DIR:-$default_dir}"
 jobs="${JOBS:-3}"
 tasks="${TASKS:-line/value area/value stackarea/value-absolute stackarea/value-relative}"

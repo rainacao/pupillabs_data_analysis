@@ -4,9 +4,17 @@
     scripts/render_raw_gaze_videos.sh p2 p3 p4 p5 p6      # the value-identification tasks, every participant
 
 Writes `<participant>/videos_raw/<pid>_<block>-<task>_raw.mp4` (60 fps on the Pupil-time grid). It covers the task's
-fixation cross through the end of the chart, plus `--pad` seconds each side.
+fixation cross through the end of the chart, plus `--pad` seconds each side. Next to it: `.provenance.json` and
+`_gaze.csv`, the drawn gaze (`x`, `y` normalized world, bottom-left origin; `sx`, `sy` screen-recording px).
 
-Unlike `scripts/sync_video.py`, the gaze is **not corrected**: Pupil Capture's recorded gaze as it is, with neither
+Gaze options (one at most):
+- default: Pupil Capture's recorded gaze, no correction (`videos_raw`).
+- `--corrected`: the AOI videos' corrections, validation offset + cross drift where kept (`videos_corrected`).
+- `--next-correction`: one offset per task that puts the last fixation before the Next press on the Next button
+  (`pupil_analysis.next_button`; the fixation must end <= NEXT_MAX_GAP_S before the press), on the raw gaze
+  (`videos_next_corrected`).
+
+By default, unlike `scripts/sync_video.py`, the gaze is **not corrected**: Pupil Capture's recorded gaze as it is, with neither
 the validation offset nor the fixation-cross drift. There is no pupil trace and no AOI band.
 
 Fixations are detected on that same recorded gaze (`pupil_analysis.fixations`: Pupil Player's dispersion-duration
@@ -44,6 +52,7 @@ the world-camera lag. Pen, option and slide times come from `<pid>_event_timelin
 import argparse
 import json
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -66,6 +75,7 @@ from pupil_analysis.drift import apply_offsets
 from pupil_analysis.fixations import detect_fixations, gaze_3d
 from pupil_analysis.gaze import correct_gaze, validation_offsets
 from pupil_analysis.io import load_frame_lookup, load_gaze, load_pldata
+from pupil_analysis.next_button import next_offset
 from pupil_analysis.provenance import write_record
 from pupil_analysis.surface import load_intrinsics, map_points
 
@@ -79,6 +89,7 @@ FIXATION_SETTINGS = {
     "max_duration_s": 0.30,
     "min_confidence": 0.6,
 }  # Pupil Player's, from exports/*/fixation_report.csv and the check
+NEXT_MAX_GAP_S = 1.0  # --next-correction: the fixation must end at most this long before the press (hand-set)
 
 
 def level_color(c: float) -> tuple[int, int, int]:
@@ -155,6 +166,39 @@ def apply_corrections(rec: Path, pdir: Path, block: str, task: str, gaze: pd.Dat
         "cross_drift_reason": str(d.reason.iloc[0]) if len(d) and "reason" in d else None,
         "sign": "px subtracted from the gaze; +y = gaze above the target",
     }  # fmt: skip
+
+
+def apply_next_correction(pdir: Path, block: str, task: str, gaze: pd.DataFrame, fixations: pd.DataFrame,
+                          press_t: float, frame_ts: np.ndarray, homs: pd.DataFrame, K: np.ndarray, D: np.ndarray,
+                          max_gap_s: float) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:  # fmt: skip
+    """Shift the gaze so the last fixation before the Next press lands on the Next button (`pupil_analysis.next_button`).
+
+    One offset for the whole video, on the raw gaze (no validation offset, no cross drift). Without a qualifying
+    fixation the gaze is left raw and the summary says why.
+    """
+    a = pd.read_csv(pdir / f"{pdir.name}_aois.csv")
+    nb = a[(a.block == block) & (a.task == task) & (a.aoi == "next")]
+    if nb.empty:
+        o: dict = {"applied": False, "reason": "no Next button AOI for this task"}
+    else:
+        b = nb.iloc[0]
+        box = (float(b.x0), float(b.y0), float(b.x1), float(b.y1))
+        o = next_offset(fixations, press_t, box, frame_ts, homs, K, D, max_gap_s) | {"next_box": list(box)}
+    if o["applied"]:
+        gaze = gaze.assign(x=gaze.x - o["dx"], y=gaze.y - o["dy"])
+        fixations = fixations.assign(x=fixations.x - o["dx"], y=fixations.y - o["dy"])
+        label = f"Next-button offset ({o['dx_px']:+.0f}, {o['dy_px']:+.0f} px)"
+    else:
+        label = f"NO Next-button offset ({o['reason']}); gaze is raw"
+    summary = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in o.items()}
+    return gaze, fixations, {"label": label, "method": "next_button", "max_gap_s": max_gap_s, **summary,
+                             "sign": "subtracted from the gaze; dx_px/dy_px in world px, +y = gaze above the button"}  # fmt: skip
+
+
+def out_dir_path(pdir: Path, name: str) -> Path:
+    out = pdir / name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
 
 
 def raw_fixations(rec: Path, t0: float, t1: float) -> pd.DataFrame:
@@ -235,10 +279,14 @@ def main() -> None:
     ap.add_argument("--gaze-min-confidence", type=float, default=0.0, help="drop gaze below this (default 0: all)")
     ap.add_argument("--out-dir", help="output folder, relative to the participant folder (default videos_raw, or "
                     "videos_corrected with --corrected)")  # fmt: skip
-    ap.add_argument("--corrected", action="store_true",
-                    help="apply the gaze corrections of the AOI videos (validation offset + cross drift where kept)")  # fmt: skip
+    corr = ap.add_mutually_exclusive_group()
+    corr.add_argument("--corrected", action="store_true",
+                      help="apply the gaze corrections of the AOI videos (validation offset + cross drift where kept)")  # fmt: skip
+    corr.add_argument("--next-correction", action="store_true",
+                      help="shift the raw gaze so the last fixation before the Next press is on the Next button "
+                           "(videos_next_corrected)")  # fmt: skip
     args = ap.parse_args()
-    kind = "corrected" if args.corrected else "raw"
+    kind = "corrected" if args.corrected else "next_corrected" if args.next_correction else "raw"
     args.out_dir = args.out_dir or f"videos_{kind}"
     pdir: Path = args.participant_dir
     pid = pdir.name
@@ -277,8 +325,14 @@ def main() -> None:
     content_wh = screen_content_size(screen_video)
     K, D = load_intrinsics(rec)
     homs, _, reg_info = content_homographies(pdir, rec, timeline, K, D, content_wh, world_lag, screen_off)
+    if args.next_correction:
+        gaze, fixations, correction = apply_next_correction(pdir, args.block, args.task, gaze, fixations, chart[1],
+                                                            world_ts, homs, K, D, NEXT_MAX_GAP_S)  # fmt: skip
+        print(f"correction: {correction['label']}")
     homs = homs[homs.world_index.isin(w_idx)]
     gaze = map_points(gaze, homs, K, D)
+    gaze_csv = out_dir_path(pdir, args.out_dir) / f"{pid}_{args.block}-{args.task}_{kind}_gaze.csv"
+    gaze[["timestamp", "frame", "confidence", "x", "y", "sx", "sy"]].round(6).to_csv(gaze_csv, index=False)
     screen_w = round(content_wh[0] / content_wh[1] * TOP_H / 2) * 2
     scale = TOP_H / content_wh[1]
     by_frame = {int(d.frame.iloc[0]): d for _, d in gaze.groupby("frame")}
@@ -295,8 +349,7 @@ def main() -> None:
     width = 1280 + screen_w
     tl_img, to_x, (ty0, ty1) = timeline_panel(width, t_start, t_end, cross_t, chart, strokes, picks)
     frame_h = TOP_H + STRIP_H + TL_H
-    out_dir = pdir / args.out_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = out_dir_path(pdir, args.out_dir)
     out = out_dir / f"{pid}_{args.block}-{args.task}_{kind}.mp4"
     writer = cv2.VideoWriter(str(out), cv2.VideoWriter.fourcc(*"avc1"), FPS, (width, frame_h))
     world = WorldFrames(rec)
@@ -336,6 +389,8 @@ def main() -> None:
                     draw_fixation(sf, f["sx"] * scale, f["sy"] * scale, f["id"], 0.8)
             frame[:TOP_H, 1280:] = sf
             world_note = f"corrected gaze: {correction['label']}" if correction else "raw gaze, no correction"
+            if correction.get("method") == "next_button":
+                world_note = correction["label"] if correction.get("applied") else f"raw gaze: {correction['label']}"
             boxed_label(frame, f"world camera + {world_note}  (frame {wi})", (12, 30))
             boxed_label(
                 frame, f"screen recording + {kind} gaze mapped" + (" + AOIs" if aois else ""), (1292, TOP_H - 16)
@@ -402,8 +457,8 @@ def main() -> None:
                                            "red cross": f"< {MID}"},
                      "mean_ring": f"mean of the frame's samples with confidence >= {MID}"},
             "fixations": {"how": "pupil_analysis.fixations.detect_fixations on the recorded gaze (uncorrected), "
-                                 "from 1 s before the video start; with --corrected, each fixation is shifted by "
-                                 "the correction at its start", "settings": FIXATION_SETTINGS},
+                                 "from 1 s before the video start; with --corrected / --next-correction, each fixation "
+                                 "is shifted by the correction at its start", "settings": FIXATION_SETTINGS},
             "screen_mapping": {"how": "per-frame homographies from the cached content registration "
                                       "(screen_mapping.content_homographies); no gaze offsets",
                                "registration": reg_info},
