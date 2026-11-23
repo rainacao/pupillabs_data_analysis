@@ -4,7 +4,7 @@
     scripts/render_raw_gaze_videos.sh p2 p3 p4 p5 p6      # the value-identification tasks, every participant
 
 Writes `<participant>/videos_raw/<pid>_<block>-<task>_raw.mp4` (60 fps on the Pupil-time grid). It covers the task's
-fixation cross through the end of the chart, plus `--pad` seconds each side. Next to it: `.provenance.json` and
+fixation cross through the end of the chart, plus `--pad` seconds each side (`--pre-chart-s N`: start N s before the chart instead). Next to it: `.provenance.json` and
 `_gaze.csv`, the drawn gaze (`x`, `y` normalized world, bottom-left origin; `sx`, `sy` screen-recording px).
 
 Gaze options (one at most):
@@ -235,14 +235,17 @@ def eye_selected_gaze(rec: Path, t_start: float, t_end: float, task_window: tupl
 
 
 def auto_gaze(rec: Path, pdir: Path, block: str, task: str, t_start: float, t_end: float,
-              task_window: tuple[float, float], world_ts: np.ndarray) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:  # fmt: skip
+              task_window: tuple[float, float], world_ts: np.ndarray,
+              target: str = "answer") -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:  # fmt: skip
     """The cleaned gaze chosen by `scripts/choose_gaze.py` (`<pid>_gaze_choice.json`).
 
     Eye(s) mapped with their monocular models, samples below MID dropped; then the validation offset and this task's
     cross drift where the choice keeps them; then the running median where the choice applies smoothing.
     Fixations are detected on the same gaze before smoothing and get the same offsets.
     """
-    choice = json.loads((pdir / f"{pdir.name}_gaze_choice.json").read_text())
+    suffix = "" if target == "answer" else f"_{target}"
+    choice = json.loads((pdir / f"{pdir.name}_gaze_choice{suffix}.json").read_text())
+    tname = {"answer": "the answer clicks", "next": "the Next presses"}[target]
     ch, sm, dr = choice["chosen"], choice["smoothing"], choice["cross_drift"]
     eyes = ch["eyes"]
     K, D = load_intrinsics(rec)
@@ -261,7 +264,7 @@ def auto_gaze(rec: Path, pdir: Path, block: str, task: str, t_start: float, t_en
     else:
         other = "1" if eyes == "0" else "0"
         why = (f"low confidence, {good[other]:.0%} of samples >= 0.8" if other not in choice["candidate_eyes"]
-               else "less accurate at the answer clicks")  # fmt: skip
+               else f"less accurate at {tname}")  # fmt: skip
         steps = [f"{names[eyes]} only ({names[other]} dropped: {why})"]
     steps.append(f"samples < {MID} confidence dropped")
     if ch["validation_offset"]:
@@ -288,6 +291,7 @@ def auto_gaze(rec: Path, pdir: Path, block: str, task: str, t_start: float, t_en
         steps.append("no validation offset (not needed)")
     if drift_px is None:
         steps.append("no cross drift" + ("" if dr["kept"] else " (did not help)"))
+    steps.append(f"chosen to fit {tname}")
     if not sm["applied"]:
         steps.append("no smoothing (not needed)")
     return gaze, fix, {"method": "auto", "label": "; ".join(steps), "steps": steps, "choice": ch,
@@ -346,11 +350,12 @@ def timeline_panel(width: int, t0: float, t1: float, cross: tuple[float, float],
     y_a, y_b = 34, 74  # the bar
 
     def to_x(t: float) -> int:
-        return int(x_l + (t - t0) / (t1 - t0) * (x_r - x_l))
+        return int(np.clip(x_l + (t - t0) / (t1 - t0) * (x_r - x_l), x_l, x_r))  # events outside the window: edge
 
     cv2.rectangle(img, (x_l, y_a), (x_r, y_b), (235, 235, 235), -1)
     cv2.rectangle(img, (to_x(cross[0]), y_a), (to_x(cross[1]), y_b), (205, 205, 205), -1)
-    put(img, "cross", (to_x(cross[0]) + 6, y_a - 8), 0.55, (90, 90, 90), 1)
+    if to_x(cross[1]) - to_x(cross[0]) > 60:
+        put(img, "cross", (to_x(cross[0]) + 6, y_a - 8), 0.55, (90, 90, 90), 1)
     cv2.rectangle(img, (to_x(chart[0]), y_a), (to_x(chart[1]), y_b), (250, 232, 214), -1)
     put(img, "chart", (to_x(chart[0]) + 6, y_a - 8), 0.55, (90, 90, 90), 1)
     for s in strokes.to_dict("records"):
@@ -385,6 +390,8 @@ def main() -> None:
     ap.add_argument("block", help="chart type, e.g. area")
     ap.add_argument("task", help="task name as in the study, e.g. value or value-absolute")
     ap.add_argument("--pad", type=float, default=1.0, help="seconds before the cross and after the chart")
+    ap.add_argument("--pre-chart-s", type=float,
+                    help="start this many seconds before the chart instead of before the cross (e.g. 1)")  # fmt: skip
     ap.add_argument("--gaze-min-confidence", type=float, default=0.0, help="drop gaze below this (default 0: all)")
     ap.add_argument("--out-dir", help="output folder, relative to the participant folder (default videos_raw, or "
                     "videos_corrected with --corrected)")  # fmt: skip
@@ -400,10 +407,15 @@ def main() -> None:
     corr.add_argument("--auto-gaze", action="store_true",
                       help="the cleaned gaze chosen by scripts/choose_gaze.py: eye(s), offsets and smoothing as "
                            "needed (videos_cleaned)")  # fmt: skip
+    ap.add_argument("--choice", choices=["answer", "next"], default="answer",
+                    help="with --auto-gaze: the choice fitted to the answer clicks or to the Next presses "
+                         "(videos_cleaned or videos_cleaned_next)")  # fmt: skip
     ap.add_argument("--smooth-ms", type=float, default=100.0, help="with --eyes: running-median window (ms)")
     args = ap.parse_args()
     kind = ("corrected" if args.corrected else "next_corrected" if args.next_correction else
             "eye_smoothed" if args.eyes else "cleaned" if args.auto_gaze else "raw")  # fmt: skip
+    if args.auto_gaze and args.choice != "answer":
+        kind = f"cleaned_{args.choice}"
     args.out_dir = args.out_dir or f"videos_{kind}"
     pdir: Path = args.participant_dir
     pid = pdir.name
@@ -424,7 +436,8 @@ def main() -> None:
     strokes = this[this.event == "annotation_stroke"]
     picks = this[this.event == "answer_select"]
 
-    t_start, t_end = cross_t[0] - args.pad, chart[1] + args.pad
+    t_start = chart[0] - args.pre_chart_s if args.pre_chart_s is not None else cross_t[0] - args.pad
+    t_end = chart[1] + args.pad
     T = np.arange(t_start, t_end, 1 / FPS)
     world_ts = load_frame_lookup(rec).timestamp.to_numpy()
     w_idx = np.clip(np.searchsorted(world_ts, T, side="right") - 1, 0, len(world_ts) - 1)
@@ -441,7 +454,7 @@ def main() -> None:
         print(f"gaze: {correction['label']}")
     if args.auto_gaze:
         gaze, fixations, correction = auto_gaze(rec, pdir, args.block, args.task, t_start, t_end,
-                                                (cross_t[0], chart[1]), world_ts)  # fmt: skip
+                                                (cross_t[0], chart[1]), world_ts, args.choice)  # fmt: skip
         gaze = gaze[gaze.frame.isin(w_idx)]
         print(f"gaze: {correction['label']}")
     if args.corrected:

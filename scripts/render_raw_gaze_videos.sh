@@ -8,6 +8,7 @@
 #                                     # Next-button offset on the raw gaze -> videos_next_corrected/
 #   EYES=auto scripts/render_raw_gaze_videos.sh p2   # good eye(s) only, smoothed -> videos_eye_smoothed/
 #   CLEANED=1 scripts/render_raw_gaze_videos.sh p4   # scripts/choose_gaze.py's choice -> videos_cleaned/
+#   CLEANED=next PRE_CHART_S=1 ...                   # fitted to the Next presses, start 1 s before the chart
 #
 # Default tasks: line/value, area/value, stackarea/value-absolute, stackarea/value-relative. Logs go to
 # <out dir>/logs/.
@@ -19,6 +20,8 @@ if [ -n "${CORRECTED:-}" ]; then flag="--corrected"; default_dir=videos_correcte
 if [ -n "${NEXT:-}" ]; then flag="--next-correction"; default_dir=videos_next_corrected; fi
 if [ -n "${EYES:-}" ]; then flag="--eyes $EYES"; default_dir=videos_eye_smoothed; fi
 if [ -n "${CLEANED:-}" ]; then flag="--auto-gaze"; default_dir=videos_cleaned; fi
+if [ "${CLEANED:-}" = "next" ]; then flag="--auto-gaze --choice next"; default_dir=videos_cleaned_next; fi
+if [ -n "${PRE_CHART_S:-}" ]; then flag="$flag --pre-chart-s $PRE_CHART_S"; fi
 out_dir="${OUT_DIR:-$default_dir}"
 jobs="${JOBS:-3}"
 tasks="${TASKS:-line/value area/value stackarea/value-absolute stackarea/value-relative}"
