@@ -324,6 +324,13 @@ through `summary_figures.load`, and uses its palette.
 - **NASA-TLX:** mental demand for all 15 chart/task pairs, the other scales (Performance never pooled), and how the
   scales correlate.
 - **Mental demand vs time and pupil:** Spearman correlations per participant and pooled within participants.
+- **Section 6, hypothesis (lower-accuracy tasks carry more load):**
+  - Bar charts of the difficulty comparisons: value line < area < stacked area (`value-absolute`, plus
+    `value-relative` hatched), and range line < area.
+  - Correct vs wrong answers within each participant.
+  - Annotation strokes vs load (Spearman).
+  - Pupil is recomputed in the notebook for all 15 tasks (`task_windows(drop=set())`, same settings). The 65 values
+    also in the saved CSVs are asserted equal.
 
 ### Data quality (`scripts/pupil_quality.py`)
 
