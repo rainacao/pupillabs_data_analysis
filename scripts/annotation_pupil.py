@@ -8,8 +8,8 @@ Participants without strokes (p3, p6) are skipped.
 
 Pupil signal: the same as `scripts/task_pupil_dilation.py`.
 - 2D diameter, confidence >= 0.8, `clean_eye` filter, 50 ms bins (median per eye).
-- Each eye's % change from its own baseline, the last 2 s of the task's fixation cross; then the mean of the eyes.
-- The first 3 s of each chart (light adaptation) are left out.
+- Each eye's % change from its own baseline, the whole fixation cross before the task; then the mean of the eyes.
+- The first 2.5 s of each chart (light adaptation) are left out (`SKIP_CHART_S`).
 - All 15 tasks are used, including the two stacked-area "relative" tasks the dilation grid leaves out.
 
 Annotation periods and windows: `pupil_analysis.annotation`. Strokes less than `--gap-s` apart (default 1 s, about the
@@ -34,7 +34,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from scipy import stats
-from task_pupil_dilation import BIN_S, MIN_CONFIDENCE, task_windows
+from task_pupil_dilation import BIN_S, MIN_CONFIDENCE, SKIP_CHART_S, task_windows
 
 from pupil_analysis.annotation import bout_windows, merge_bouts, window_mean
 from pupil_analysis.pupil import binned_trace, load_pupil_diameter, window_dilation
@@ -180,7 +180,7 @@ def figure(per: dict[str, tuple[pd.DataFrame, list[dict]]], gap_s: float) -> Non
     fig.suptitle("Pupil size before, during and after annotation", x=0.01, ha="left", fontsize=12, color=INK,
                  y=0.995)  # fmt: skip
     note = (f"Annotation period = pen strokes less than {gap_s:g} s apart. Windows stop at neighbouring periods, "
-            "skip the first 3 s of the chart (light adaptation) and end with the chart. Thick line / blue dots: "
+            f"skip the first {SKIP_CHART_S:g} s of the chart (light adaptation) and end with the chart. Thick line / blue dots: "
             "mean with 95% CI (line drawn where ≥ 3 periods have data); grey: single periods. pp = percentage "
             "points. P03 and P06 made no annotations.")  # fmt: skip
     fig.text(0.01, 0.005, note, fontsize=7.5, color=INK2, wrap=True, va="bottom")

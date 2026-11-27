@@ -10,7 +10,7 @@ Reads `recordings/<pid>/P<NN>_trials.csv` (scripts/trials_table.py) and `<pid>_p
    interval and every participant's time.
 2. `tlx`: the six NASA-TLX scales, every participant's rating per task, with the median, plus all trials pooled.
 3. `eye_events`: blinks, fixations and saccades per second of chart time, and the largest pupil dilation (after
-   the first 3 s, left out as light adaptation) with when it happened relative to the answer click.
+   the first 2.5 s, left out as light adaptation) with when it happened relative to the answer click.
 """
 
 import argparse
@@ -24,6 +24,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
+from task_pupil_dilation import SKIP_CHART_S
 
 from pupil_analysis.trials import TLX, trials_filename
 
@@ -332,7 +333,7 @@ def fig_eye_events(trials: pd.DataFrame, pupil: pd.DataFrame) -> pd.DataFrame:
         f"Eye events and pupil response by task ({n} participants)",
         "Counts are divided by each trial's completion time (raw counts in P<NN>_trials.csv). Hollow dots: "
         "fixations/saccades undercounted from tracking quality. Largest pupil size = maximum of the smoothed "
-        "trace after the first 3 s (light adaptation left out); the chart stays brighter than the cross, so it is "
+        f"trace after the first {SKIP_CHART_S:g} s (light adaptation left out); the chart stays brighter than the cross, so it is "
         "often below baseline.",
         [key("participant", "dot"), key("P03 / P06 (low gaze quality)", "hollow"), key("median", "tick")],
     )

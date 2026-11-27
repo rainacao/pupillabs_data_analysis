@@ -179,7 +179,7 @@ as .png, .pdf and .csv (the numbers behind each figure). Inputs: the trials tabl
 - `tlx`: one panel per scale; each participant's rating per task with the median, plus all trials pooled (quartile
   box, min–max line).
 - `eye_events`: blinks, fixations and saccades per second of chart time (P03/P06 hollow: undercounted), and the
-  largest pupil size after the first 3 s with its time relative to the answer click.
+  largest pupil size after the first 2.5 s with its time relative to the answer click.
 - Colours: the dataviz reference palette, light mode, task-category slots 1–5 (validated; three slots are under
   3:1 contrast, so each dot sits in a labelled row and the numbers are in the CSVs).
 
@@ -193,8 +193,8 @@ until the study's slider labels are checked.
 
 `uv run python scripts/annotation_pupil.py p2 p4 p5` writes `recordings/figures/annotation_pupil.{png,pdf,csv}`.
 P03 and P06 drew no strokes.
-- **Signal:** as in the dilation grid: 2D, confidence ≥ 0.8, `clean_eye`, 50 ms bins, % change from the last 2 s
-  of the cross, mean of the eyes, first 3 s of the chart left out. All 15 tasks are used (`task_windows(drop=set())`).
+- **Signal:** as in the dilation grid: 2D, confidence ≥ 0.8, `clean_eye`, 50 ms bins, % change from the whole
+  cross, mean of the eyes, first 2.5 s of the chart left out. All 15 tasks are used (`task_windows(drop=set())`).
 - **Annotation period:** strokes less than 1 s apart are merged. Hand-set: the gaps have no natural break
   (0.05 s to over 10 s), and about 1 s is the pupil's response peak latency to a brief event.
 - **Windows:** before and after are ≤ 3 s each, cut at neighbouring periods, the light adaptation and the chart's
@@ -236,13 +236,12 @@ Task selection, set in `TASK_ALIASES` and `DROP_TASKS` so that tasks line up acr
 - Stackarea's `value-relative` and `comparisons-relative` are not analysed (less of interest).
 - The study's own task name is kept in `source_task`.
 
-- **Baseline:** for each eye separately, the mean diameter over the **last 2 s** of the task's 5 s
-  fixation cross (`--baseline-last-s`, 0 = whole cross). The first 3 s are the pupil adapting to the
-  darker screen (see "Light adaptation" below).
-- **Task mean change:** mean over the chart slide **from 3 s after onset** (`--skip-chart-s`, 0 = from
+- **Baseline:** for each eye separately, the mean diameter over the **whole 5 s fixation cross** before the task
+  (default; `--baseline-last-s N` uses only the last N s). See "Light adaptation" below.
+- **Task mean change:** mean over the chart slide **from 2.5 s after onset** (`--skip-chart-s`, 0 = from
   onset) to submit, minus the baseline, in px and in %. The eye-combined % change is the mean of the
   per-eye % changes.
-- **Peak dilation:** the maximum of the eye-averaged % change over the same window (from 3 s), computed
+- **Peak dilation:** the maximum of the eye-averaged % change over the same window (from 2.5 s), computed
   on 50 ms median bins and smoothed with a 250 ms rolling mean. `peak_time_s` is measured from chart onset.
 - The windows used are in the CSV (`baseline_from`, `task_from`, Pupil s). The plot shades the left-out
   parts grey.
@@ -271,17 +270,28 @@ The median trace of each participant's 13 tasks, in 0.1 s bins aligned to slide 
 | p5 | 0.75 s | 1.15 s | overshoot +6% at 3 s, mostly back by ~4.5 s | 3.1 s |
 | p6 | 0.85 s (−10%) | 2.35 s | flat | 3.0 s |
 
-Decisions:
-- The first **3 s** of each chart are left out: the light reflex (constriction and recovery) ends by 2.45 s
-  in all participants, plus a margin.
+Decisions (current since 2026-11-27, set by the study team):
+- The first **2.5 s** of each chart are left out: the light reflex (constriction and recovery) ends by 2.45 s
+  in all participants.
 - The overshoot after it in p2, p3 and p5 is **kept**. A step up in brightness does not make the pupil
   dilate past its steady level, so it is more likely an early reading/orienting dilation. It cannot be
   separated from light with these data. Excluding it would need ~5 s, which leaves 2 s of p3's shortest
   task (7.1 s).
-- The baseline is the last **2 s** of the cross, after its own adaptation to the grey screen (≤ 3.1 s).
-- Old behaviour: `--skip-chart-s 0 --baseline-last-s 0`.
+- The baseline is the **whole 5 s cross**. Its first 1.9–3.1 s include the pupil re-dilating to the grey cross
+  after the brighter slide before it, so the baseline is somewhat smaller than the cross's settled level.
+- History: until 2026-11-27 the windows were skip 3 s / last 2 s of the cross; before 2026-11-20, skip 0 / whole
+  cross (`--skip-chart-s 0 --baseline-last-s 0`).
 
-Effect (median over tasks, old → new):
+Effect of the 2026-11-27 change (skip 3 s / last 2 s → skip 2.5 s / whole cross), median over the 13 tasks:
+- Task mean change: p2 −7.1 → −8.1%, p3 (conf60) −9.1 → −9.1%, p4 −6.1 → −5.9%, p5 −8.6 → −9.2%,
+  p6 −12.5 → −12.1%.
+- Peak dilation: p2 6.8 → 7.7%, p3 13.3 → 11.4%, p4 3.9 → 6.1%, p5 1.7 → 1.6%, p6 −5.8 → −6.5%.
+- Tasks with only one eye in the baseline: 6 → 1 (p2's four are gone: eye0 has data earlier in the cross; p5
+  area/extremum remains).
+- Regenerated: every `<pid>_pupil_dilation*` (incl. p3 default and conf60, p2 plfilter), `recordings/figures/`
+  (`summary_figures.py`, `annotation_pupil.py`), and both notebooks.
+
+Effect of the 2026-11-20 change (skip 0 / whole cross → skip 3 s / last 2 s), median over tasks:
 - Task mean change: p2 −8.7 → −7.1%, p3 (conf60) −9.6 → −9.1%, p4 −6.7 → −6.1%, p5 −8.9 → −8.6%,
   p6 −11.7 → −12.5%.
 - Peaks: before, 8/13 (p5) and 9/13 (p6) of the "peaks" fell in the first 3 s (pre-reflex carry-over).

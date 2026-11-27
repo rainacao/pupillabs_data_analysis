@@ -45,13 +45,13 @@ CLEANING = {
     "pupil_labs": ("_plfilter", "\nfilter: confidence >= {conf} + Pupil Player blink detection only"),
 }
 BIN_S = 0.05  # trace bins (median per eye)
-# Brightness adjustment left out of the averages (measured on p2-p6, SPEC.md "Light adaptation"):
-# - chart (grey -> white): constriction trough at 0.75-0.95 s, back at the steady level by 2.45 s at the latest
-#   (p4); 3 s leaves a margin.
-# - fixation cross (white -> grey): within ~1% of its end level from 3.1 s at the latest (p2, p5); the
-#   baseline is the cross's last 2 s (it lasts 5 s).
-SKIP_CHART_S = 3.0
-BASELINE_LAST_S = 2.0
+# Analysis windows (chosen 2026-11-27, SPEC.md "Light adaptation"):
+# - chart (grey -> white): the first 2.5 s are left out of the task mean and peak. The light reflex's constriction
+#   trough is at 0.75-0.95 s and the pupil is back at its steady level by 2.45 s at the latest (p4, measured p2-p6).
+# - baseline: the whole 5 s fixation cross (None). Its first ~2-3 s include the pupil re-dilating to the grey cross
+#   after the brighter slide before it (within ~1% of its end level from 1.9-3.1 s).
+SKIP_CHART_S = 2.5
+BASELINE_LAST_S: float | None = None
 PEAK_SMOOTH_S = 0.25  # rolling mean before taking the peak
 
 # Task selection, so the same task lines up across chart types.
@@ -212,8 +212,9 @@ def plot(pupil: pd.DataFrame, result: pd.DataFrame, timeline: pd.DataFrame, filt
     fig.supxlabel("s from chart onset (negative = fixation cross)")
     r0 = result.iloc[0]
     skip = r0["task_from"] - r0["task_start"]
-    base = r0["baseline_end"] - r0["baseline_from"]
-    fig.suptitle(f"2D pupil diameter, % change from each eye's baseline (last {base:g} s of the fixation cross); "
+    base_s, cross_s = r0["baseline_end"] - r0["baseline_from"], r0["baseline_end"] - r0["baseline_start"]
+    base = "the whole fixation cross" if base_s >= cross_s - 1e-6 else f"last {base_s:g} s of the fixation cross"
+    fig.suptitle(f"2D pupil diameter, % change from each eye's baseline ({base}); "
                  f"first {skip:g} s of each chart left out (light adaptation){filter_note}", fontsize=12)  # fmt: skip
     fig.tight_layout()
     return fig
@@ -238,7 +239,7 @@ def main() -> None:
         "--baseline-last-s",
         type=float,
         default=BASELINE_LAST_S,
-        help=f"baseline = this many s before the cross ends (default {BASELINE_LAST_S}; 0 = whole cross)",
+        help="baseline = this many s before the cross ends (default: the whole cross; 0 = whole cross)",
     )
     ap.add_argument("--min-confidence", type=float, default=MIN_CONFIDENCE,
                     help=f"pupil-detection confidence floor (default {MIN_CONFIDENCE})")  # fmt: skip
