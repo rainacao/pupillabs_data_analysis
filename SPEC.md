@@ -293,6 +293,24 @@ Interpretation caveats:
   Task-to-task comparisons within a participant (same screen brightness) are meaningful; the sign of the change
   from baseline is not a cognitive-load measure on its own.
 
+### Pupil walkthrough notebook (`pupil_processing_walkthrough.ipynb`)
+
+Steps through one participant's pupil data, from the raw samples to `<pid>_pupil_dilation.csv`, with the same
+functions as the script, and shows each function's source. Set `PID`, `BLOCK`, `TASK` (the study's own task name)
+in the first cell.
+- **Steps:**
+  1. raw `pupil.<eye>.3d` records (2D px and 3D mm, confidence);
+  2. confidence and plausibility filter;
+  3. `clean_eye`;
+  4. one task by hand (baseline, 50 ms bins, % change, mean of the eyes, peak);
+  5. `window_dilation` for every task.
+- **Check:** step 5 asserts it reproduces the saved CSV. It does exactly on p2–p6 (p3 with `_conf60`).
+- **Outputs:** step 6 builds tidy time series for every task: `samples` (every raw sample with
+  `kept_confidence` / `kept_clean`) and `traces` (50 ms px and % change per eye, the mean of the eyes, smoothed).
+  With `SAVE = True` they are written to `<pid>_pupil_samples.csv` and `<pid>_pupil_traces.csv`.
+- **Running it:** about 12 s per participant. Headless:
+  `uv run --with nbclient --with nbformat python -c "..."` with `nbclient.NotebookClient`.
+
 ### Data quality (`scripts/pupil_quality.py`)
 
 `<pid>_pupil_quality.csv`: for each task's baseline and chart window, per eye, it records:
