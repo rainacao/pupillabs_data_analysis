@@ -258,6 +258,41 @@ Measure: the **2D** diameter (pupil-ellipse major axis, eye-camera px) is primar
 - The 3D loader's 1.5 mm floor would have cut 24% of eye0's valid samples, so this script uses a
   0.5 mm floor.
 
+### Pupil dilation measure (study definition, 2026-11-27)
+
+The measure used in the analysis (`task_comparison.ipynb`). The study team's wording:
+
+> We used the average of the two eyes in order to reduce noise. In cases where we had pupil size information for
+> just one eye, we used that alone. For each task, we used the five seconds pre-task resting period to extract an
+> average baseline, then we calculated pupil dilation by subtracting the average pupil size during the inter-trial
+> rest period from the peak pupil size during task performance. We used peak dilation instead of mean pupil dilation
+> since the latter does not work well with tasks that vary in length across participants. We used z-score to
+> normalise the pupil dilation for each participant.
+
+Implementation:
+1. **Signal:** 2D diameter (px), confidence ≥ 0.8 (p3: 0.6), `clean_eye`, 50 ms median bins per eye.
+2. **Baseline:** each eye's mean over the whole 5 s fixation cross, which is the rest period.
+3. **Dilation:**
+   - In each bin, each eye's size minus its own baseline is averaged over the eyes that have data, or one eye
+     alone where only one has data.
+   - The averaged trace is smoothed with a 250 ms rolling mean. Its maximum from 2.5 s after chart onset to submit
+     is `peak_dilation_px`, and its time is `peak_px_time_s` (`window_dilation`).
+   - Subtracting per eye before averaging equals "eye-averaged peak size − eye-averaged rest average" whenever both
+     eyes have data. It also avoids a step from the eyes' different px sizes when one eye drops out.
+4. **Normalisation:** z-scored within each participant over their 15 tasks (`pupil_dilation_z`). The notebook
+   computes all 15, including stackarea's two relative tasks, which the saved CSVs leave out. The 65 values that
+   are also in the CSVs are asserted equal.
+5. **Not used:** mean dilation and the % versions are kept in the CSVs but are no longer used in the figures.
+
+**Caveat, one-eye peaks (measured 2026-11-27):** 49 of 75 peaks fall where only one eye has data (`peak_one_eye` in
+the notebook).
+- The two eyes' responses differ: the median |eye0 − eye1| peak gap is 6.5 percentage points. The maximum
+  therefore tends to land on the one-eye moments of the eye that responds more.
+- As a sensitivity check, the % peak restricted to bins with both eyes was computed for the 65 CSV tasks (not
+  adopted). It lowered the median peak by 0.5–10 percentage points per participant. Its rank correlation with the
+  current % peak, per participant: p2 0.51, p3 0.78, p4 0.97, p5 0.86, p6 0.88.
+- p6 has both eyes in only 23% of task bins.
+
 ### Light adaptation (measured 2026-11-20, p2–p6)
 
 The median trace of each participant's 13 tasks, in 0.1 s bins aligned to slide onset (p3 at confidence 0.6):

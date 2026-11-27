@@ -241,12 +241,17 @@ def window_dilation(
     % change is the mean of the per-eye % changes, so eyes measured on different scales weigh
     equally.
 
-    Peak dilation: the task window is cut into `bin_s` bins (median per eye). Each bin's
-    per-eye % change is averaged over the eyes, smoothed with a centered `peak_smooth_s`
-    rolling mean, and the maximum is taken (`peak_dilation_pct`). `peak_dilation_<unit>` is
-    the eye-averaged change in the same smoothed bin, and `peak_time_s` is seconds from task
-    onset to that bin's centre. `task_coverage` is the fraction of bins with data from at
-    least one eye.
+    Peak dilation: the task window is cut into `bin_s` bins (median per eye). In each bin, each eye's
+    size minus its own baseline is averaged over the eyes that have data (one eye alone where only
+    one has data), smoothed with a centered `peak_smooth_s` rolling mean, and the maximum is taken:
+    - `peak_dilation_<unit>`: peak pupil size minus the rest (baseline) average, in `unit`; its bin
+      centre is `peak_<unit>_time_s`, s from task onset. This is the study's pupil dilation measure
+      (SPEC.md, "Pupil dilation measure").
+    - `peak_dilation_pct`: the same with each eye's change as % of its baseline; its time is
+      `peak_time_s`. The two peaks fall in the same bin in 64 of 65 tasks (p2-p6, 2026-11-27).
+    Subtracting each eye's own baseline before averaging equals subtracting the eye-averaged baseline from
+    the eye-averaged size while both eyes have data, and keeps the eyes' different sizes from making a
+    step when one eye drops out. `task_coverage` is the fraction of bins with data from at least one eye.
     """
     unit = col.rsplit("_", 1)[-1]
     smooth = max(1, round(peak_smooth_s / bin_s))
@@ -275,13 +280,16 @@ def window_dilation(
         d_pct = (
             (100 * trace.sub(b, axis=1).div(b, axis=1)).mean(axis=1).rolling(smooth, center=True, min_periods=1).mean()
         )
+        to_onset = bin_s / 2 + (t0 - w["task_start"])
         if d_pct.notna().any():
-            at = d_pct.idxmax()
+            at, at_unit = d_pct.idxmax(), d_unit.idxmax()
             out["peak_dilation_pct"] = d_pct[at]
-            out[f"peak_dilation_{unit}"] = d_unit[at]
-            out["peak_time_s"] = float(at) + bin_s / 2 + (t0 - w["task_start"])
+            out["peak_time_s"] = float(at) + to_onset
+            out[f"peak_dilation_{unit}"] = d_unit[at_unit]
+            out[f"peak_{unit}_time_s"] = float(at_unit) + to_onset
         else:
-            out["peak_dilation_pct"] = out[f"peak_dilation_{unit}"] = out["peak_time_s"] = np.nan
+            for k in ("peak_dilation_pct", "peak_time_s", f"peak_dilation_{unit}", f"peak_{unit}_time_s"):
+                out[k] = np.nan
         out["task_coverage"] = trace.notna().any(axis=1).mean()
         rows.append(dict(w) | {prefix + k: v for k, v in out.items()})
     return pd.DataFrame(rows)

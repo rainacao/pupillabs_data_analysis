@@ -123,6 +123,28 @@ def test_window_dilation_prefix_and_missing_eye():
     r = window_dilation(pupil, win, col="diameter_mm", prefix="mm3d_").iloc[0]
     assert np.isnan(r.mm3d_baseline_eye0_mm) and r.mm3d_n_task_eye0 == 0
     assert r.mm3d_mean_change_pct == pytest.approx(r.mm3d_mean_change_eye1_pct)
+    # one eye only: its peak minus its rest average is the dilation
+    assert r.mm3d_peak_dilation_mm == pytest.approx(10.0 * 1.4 - 10.0)
+
+
+def test_peak_dilation_is_peak_size_minus_rest_average():
+    """The unit peak is located on the eye-averaged (size - rest average) trace itself, not at the % peak."""
+    from pupil_analysis.pupil import window_dilation
+
+    t = np.arange(0, 10, 0.005)
+    rows = []
+    for eye, base in {0: 20.0, 1: 10.0}.items():
+        d = np.full_like(t, base)
+        d = np.where((t >= 6.0) & (t < 6.5) & (eye == 0), base + 3.0, d)  # +3 px on eye0 (+15%)
+        d = np.where((t >= 8.0) & (t < 8.5) & (eye == 1), base + 2.0, d)  # +2 px on eye1 (+20%)
+        rows.append(pd.DataFrame({"timestamp": t, "eye": eye, "diameter_px": d}))
+    pupil = pd.concat(rows).sort_values("timestamp").reset_index(drop=True)
+    win = pd.DataFrame({"baseline_start": [0.0], "baseline_end": [5.0], "task_start": [5.0], "task_end": [10.0]})
+    r = window_dilation(pupil, win, col="diameter_px").iloc[0]
+    assert r.peak_dilation_px == pytest.approx((3.0 + 0.0) / 2)
+    assert 1.0 <= r.peak_px_time_s <= 1.5
+    assert r.peak_dilation_pct == pytest.approx((0.0 + 20.0) / 2)
+    assert 3.0 <= r.peak_time_s <= 3.5
 
 
 def test_confidence_suffix():
