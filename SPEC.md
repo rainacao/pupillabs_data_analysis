@@ -311,6 +311,20 @@ in the first cell.
 - **Running it:** about 12 s per participant. Headless:
   `uv run --with nbclient --with nbformat python -c "..."` with `nbclient.NotebookClient`.
 
+### Task comparison notebook (`task_comparison.ipynb`)
+
+Compares chart types × tasks for each participant (p2–p6). It reads the trials tables and the pupil dilation CSVs
+through `summary_figures.load`, and uses its palette.
+- **Per-participant profiles:** answer, time, mental demand (on the fixed 0–100 scale), and pupil mean/peak.
+  Pupil is shaded relative to that participant's median task.
+- **Cross-participant grids:** each measure is coloured by its z-score within the participant and labelled with the
+  raw value, with the mean z per chart/task.
+- **Chart types on the shared tasks:** only value, extremum and trends were asked on all three chart types, so
+  they alone are used here.
+- **NASA-TLX:** mental demand for all 15 chart/task pairs, the other scales (Performance never pooled), and how the
+  scales correlate.
+- **Mental demand vs time and pupil:** Spearman correlations per participant and pooled within participants.
+
 ### Data quality (`scripts/pupil_quality.py`)
 
 `<pid>_pupil_quality.csv`: for each task's baseline and chart window, per eye, it records:
