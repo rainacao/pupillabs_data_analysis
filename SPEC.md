@@ -377,6 +377,67 @@ through `summary_figures.load`, and uses its palette.
   - Pupil is recomputed in the notebook for all 15 tasks (`task_windows(drop=set())`, same settings). The 65 values
     also in the saved CSVs are asserted equal.
 
+### LHIPA (`pupil_analysis/lhipa.py`, `scripts/task_lhipa.py`, `lhipa_results.ipynb`; added 2026-11-28)
+
+Low/High Index of Pupillary Activity (Duchowski, Krejtz, Gehrer, Bafna & Bækgaard, CHI 2020). Exploratory: the study's
+pupil measure is still peak dilation (above). Lower LHIPA = more load.
+
+    uv run python scripts/task_lhipa.py recordings/p2 recordings/p3 recordings/p4 recordings/p5 recordings/p6
+    uv run --with nbformat python scripts/make_lhipa_notebook.py
+    uv run --with nbconvert --with nbformat jupyter nbconvert --to notebook --execute --inplace lhipa_results.ipynb
+
+**Algorithm:** `lhipa_count` is the paper's Listing 1, and `modmax` is the IPA paper's (CHI 2018) Listing 2.
+`tests/test_lhipa.py` checks both against verbatim copies of the listings.
+- sym16 wavelet; detail coefficients at level hif = 1 and lof; each normalised by 1/√2^j.
+- Ratio cD_L[i] / cD_H[2^(lof−hif)·i], then its modulus maxima.
+- Universal threshold σ·√(2 log₂ n), with `mode="less"`: maxima above it are dropped.
+- The count left, per second.
+
+**Signal:** the same as the dilation measure: 2D px, confidence ≥ 0.8 (p3: 0.6), `clean_eye`, the task window from
+2.5 s after chart onset to submit; the rest window is the whole cross.
+- Each eye is linearly interpolated onto an even grid at the measured camera rate (123.93 Hz on p2–p6). A point
+  counts as missing for an eye when that eye's neighbouring samples are > 2.5 frames apart.
+- Each eye's window mean is subtracted (wavelet details ignore constants; this stops a step when one eye drops out).
+  The eyes are then averaged, or one eye is used alone.
+- Points with no eye are left out and the rest joined end to end (the paper's code runs on the samples left after
+  blink removal; the paper does not say more).
+
+**Two changes from the listing (measured 2026-11-28, P02–P06, 75 tasks).** As published, LHIPA here tracks two
+artifacts:
+1. **Window length.** The listing sets lof = ⌊maxlevel/2⌋, which is 2 for 4–16 s of signal and 3 for 16–64 s.
+   Level 3 roughly halves the count: ~8–10/s vs ~4/s.
+   - Pooled within-participant ρ with task time is −0.70. The listing's apparent ρ = −0.48 with mental demand runs
+     through time.
+   - Fix: **lof fixed at 2** (`FIXED_LOF`), the level every 4–16 s window gets anyway.
+2. **Missing data.** The listing divides by the window's duration, gaps included, so missing data lowers LHIPA.
+   With lof fixed, ρ with data coverage is 0.81.
+   - Fix: **divide by the seconds of signal present** (samples / fs). ρ with coverage is then 0.14.
+
+**Columns** (`<pid>_lhipa[_conf60].csv`, all 15 tasks):
+- `lhipa` (primary) and `lhipa_coverage`;
+- `lhipa_paper` (as in the listing) and `lhipa_paper_lof`;
+- `lhipa_window` (lof 2, paper's divisor);
+- `lhipa_interp` (gaps interpolated);
+- `lhipa_first` (the first 4.57 s, the shortest task window, of every task: the paper's equal-length check);
+- `lhipa_rest` (the fixation cross).
+
+**Results (2026-11-28):**
+- **Noise level.** Participants' mean LHIPA is 9.94–10.19/s (within-person SD 0.25–0.46). White noise run through
+  the same code gives 10.12 ± 0.39/s, so task differences are about chance-sized.
+  - At 124 Hz, the level-1 band is 31–62 Hz and the level-2 band 7.8–15.5 Hz. Both are far above the pupil's slow
+    response, so they mostly sample detection noise. The paper's data were 500 Hz and 90 Hz.
+- **Pooled ρ (primary):** mental demand +0.09, effort +0.11, pupil dilation +0.05, time +0.08, all n.s. A load
+  measure should give negative ρ.
+- **Chart steps (harder chart → lower LHIPA):**
+  - value, stacked area vs area: 5/5, −1.85 z, Wilcoxon p = 0.062;
+  - value, stacked area vs line: 4/5;
+  - value, area vs line: 1/5;
+  - range, area vs line: 2/5.
+- **Correct vs wrong:** wrong answers had lower LHIPA in 4/4 participants (−0.60 z, p = 0.125). Most wrong answers
+  were on stacked area, so this overlaps the stacked-area step.
+- **Agreement between versions:** the variants agree only weakly with the primary measure (pooled ρ 0.23–0.39 for
+  interpolated and first-4.57 s).
+
 ### Data quality (`scripts/pupil_quality.py`)
 
 `<pid>_pupil_quality.csv`: for each task's baseline and chart window, per eye, it records:
