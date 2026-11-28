@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
+import msgpack
 import numpy as np
 import pandas as pd
 
@@ -94,15 +95,24 @@ def load_pupil_diameter(
 
 
 def eye_image_size(rec_dir: str | Path, eye: int) -> int:
-    """Larger side, in px, of the eye camera's image (from `eye<eye>.mp4`)."""
+    """Larger side, in px, of the eye camera's image (from `eye<eye>.mp4`).
+
+    Without the video (e.g. a pupil-only data share), the resolution stored in `eye<eye>.intrinsics` is used.
+    """
     cap = cv2.VideoCapture(str(Path(rec_dir) / f"eye{eye}.mp4"))
     try:
         size = max(cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     finally:
         cap.release()
-    if size <= 0:
-        raise FileNotFoundError(f"cannot read the image size of {rec_dir}/eye{eye}.mp4")
-    return int(size)
+    if size > 0:
+        return int(size)
+    intrinsics = Path(rec_dir) / f"eye{eye}.intrinsics"
+    if intrinsics.exists():
+        cams = msgpack.unpackb(intrinsics.read_bytes(), raw=False)
+        res = [v["resolution"] for k, v in cams.items() if isinstance(v, dict) and "resolution" in v]
+        if len(res) == 1:
+            return int(max(res[0]))
+    raise FileNotFoundError(f"cannot read the image size of {rec_dir}/eye{eye}.mp4 or eye{eye}.intrinsics")
 
 
 def load_blinks(rec_dir: str | Path) -> pd.DataFrame:
