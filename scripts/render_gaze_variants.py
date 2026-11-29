@@ -14,6 +14,11 @@ Writes `recordings/gaze_variants/<n>_<name>/<pid>_<block>-<task>_<kind>.mp4` (+ 
 6. `6_usable_eyes_smoothed`: per-eye gaze, not the recorded one. Usable eye = >= 75% of its samples over all charts
    at confidence >= 0.8; both usable -> averaged, and where one drops out the other alone (noted per bin and counted);
    samples < 0.6 dropped, 100 ms running median, no shift (`--usable-eyes`).
+7. `7_validation_cross_shift`: 2 + the validation offset, then the cross offset measured on the validation-shifted
+   gaze (as `videos_aoi`, but always applied); the video starts 1 s before the chart (`--recorded validation_cross`).
+8. `8_single_usable_eye_smoothed`: per-eye gaze from ONLY the eye with the larger share of chart samples at
+   confidence >= 0.8 (named in the title, the world-panel label and the strip); < 0.6 dropped, 100 ms median, no
+   shift; starts 1 s before the chart (`--single-eye`).
 
 Fixations: Pupil Player's dispersion algorithm on the unsmoothed gaze (confidence > 0.6): the recorded gaze in 1-5
 (3-5 only move them), the usable-eye gaze in 6. `recordings/gaze_variants/fixation_summary.csv`: per participant, task and version, the
@@ -37,6 +42,8 @@ VARIANTS = {  # folder: (raw_gaze_video.py flags, file kind)
     "4_cross_shift": (["--recorded", "cross"], "cross_shift"),
     "5_next_shift": (["--recorded", "next"], "next_shift"),
     "6_usable_eyes_smoothed": (["--usable-eyes"], "usable_eyes"),
+    "7_validation_cross_shift": (["--recorded", "validation_cross", "--pre-chart-s", "1"], "validation_cross_shift"),
+    "8_single_usable_eye_smoothed": (["--single-eye", "--pre-chart-s", "1"], "single_eye"),
 }
 
 

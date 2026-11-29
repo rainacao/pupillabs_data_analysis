@@ -916,6 +916,13 @@ All shifts are measured from the data. Only the parameters behind the measuremen
   (`eyes_present` in `_gaze.csv`, shown in the strip, share and episodes in the title and summary). < 0.6 dropped,
   100 ms median, no shift. Fixations on this gaze, unsmoothed. p2: eye 1 only (49% / 98%), 249 chart fixations.
   p5: both (96% / 88%), one eye alone in 3.6% of chart bins (29 episodes), 192 chart fixations.
+- `7_validation_cross_shift` (`--recorded validation_cross`): validation offset at chart onset, then the cross offset
+  measured on that shifted gaze (as `videos_aoi`, always applied). Both are constants, so the total equals version 4's
+  cross shift (p5: (−7, −18) + (+17, −41) = (+10, −59)). Starts 1 s before the chart.
+- `8_single_usable_eye_smoothed` (`--single-eye`): only the eye with the larger share of chart samples ≥ 0.8, named in
+  the title, the world label and the strip; otherwise as version 6. Starts 1 s before the chart. p2: eye 1 (98% vs 49%),
+  the same gaze as p2's version 6, 241 chart fixations vs 249 there (the detector starts 1 s before a later video
+  start, which changes its segmentation).
 - p5 area/range (2026-11-29): 190 fixations in the video, 169 during the chart. Shifts: validation (−7, −18),
   cross (+10, −59; spread 13 px, guard passes), Next (+120, +8; last fixation −0.44 to −0.20 s before the press).
 

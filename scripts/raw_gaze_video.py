@@ -354,7 +354,7 @@ def next_aligned_gaze(rec: Path, pdir: Path, block: str, task: str, t_start: flo
 
 
 RECORDED_KIND = {"filtered": "filtered_smoothed", "validation": "validation_shift", "cross": "cross_shift",
-                 "next": "next_shift"}  # fmt: skip
+                 "next": "next_shift", "validation_cross": "validation_cross_shift"}  # fmt: skip
 
 
 def recorded_variant_gaze(variant: str, rec: Path, pdir: Path, block: str, task: str, t_start: float, t_end: float,
@@ -389,6 +389,28 @@ def recorded_variant_gaze(variant: str, rec: Path, pdir: Path, block: str, task:
         steps.append(f"validation shift ({dx * 1280:+.0f}, {dy * 720:+.0f} px, at chart onset)")
         info["validation_offsets_px"] = [[round(a * 1280, 1), round(b * 720, 1)] for a, b in zip(off.dx, off.dy)]
         info["validation_times_rel_chart_s"] = [round(t - chart[0], 1) for t in off.t]
+    elif variant == "validation_cross":
+        off = validation_offsets(rec, load_gaze(rec, min_confidence=0.8, source="recorded"))
+        vdx, vdy = float(np.interp(chart[0], off.t, off.dx)), float(np.interp(chart[0], off.t, off.dy))
+        targets, positions = cached_cross(pdir, rec, timeline, homs, K, D, content_wh, screen_off)
+        rg = load_gaze(rec, min_confidence=MID, source="recorded")
+        all_off = guard_offsets(cross_offsets(rg.assign(x=rg.x - vdx, y=rg.y - vdy), targets, positions, K, D))
+        r = all_off[(all_off.block == block) & (all_off.task == task)]
+        steps.append(f"validation shift ({vdx * 1280:+.0f}, {vdy * 720:+.0f} px, at chart onset)")
+        dx, dy = vdx, vdy
+        info |= {"validation_shift_px": [round(vdx * 1280, 1), round(vdy * 720, 1)]}
+        if r.empty or not np.isfinite(r.dx.iloc[0]):
+            steps.append("NO cross shift: cross not found or too few gaze samples on it")
+        else:
+            o = r.iloc[0]
+            dx, dy = vdx + float(o.dx), vdy + float(o.dy)
+            steps.append(
+                f"then fixation-cross shift on the validation-shifted gaze ({o.dx_px:+.0f}, {o.dy_px:+.0f} px)"
+            )
+            steps.append(f"total ({dx * 1280:+.0f}, {dy * 720:+.0f} px)")
+            info |= {"cross_shift_px": [round(float(o.dx_px), 1), round(float(o.dy_px), 1)],
+                     "cross_n_samples": int(o.n), "cross_spread_px": round(float(o.spread_px), 1),
+                     "per_task_guard_would_apply": bool(o.applied)}  # fmt: skip
     elif variant == "cross":
         targets, positions = cached_cross(pdir, rec, timeline, homs, K, D, content_wh, screen_off)
         all_off = guard_offsets(cross_offsets(load_gaze(rec, min_confidence=MID, source="recorded"), targets,
@@ -429,8 +451,12 @@ def recorded_variant_gaze(variant: str, rec: Path, pdir: Path, block: str, task:
 
 
 def usable_eyes_gaze(rec: Path, timeline: pd.DataFrame, t_start: float, t_end: float, chart: tuple[float, float],
-                     world_ts: np.ndarray, smooth_s: float) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:  # fmt: skip
-    """`--usable-eyes`: each eye mapped with its own monocular model (`pupil_analysis.eye_gaze`); an eye is usable if
+                     world_ts: np.ndarray, smooth_s: float,
+                     single: bool = False) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:  # fmt: skip
+    """`--single-eye` (`single`): only the eye with the larger share of chart samples at confidence >= EYE_GOOD_CONF,
+    otherwise as below.
+
+    `--usable-eyes`: each eye mapped with its own monocular model (`pupil_analysis.eye_gaze`); an eye is usable if
     >= USABLE_MIN_FRAC of its samples over ALL the participant's charts have confidence >= EYE_GOOD_CONF
     (`usable_eyes`; neither -> the better one). Nothing is chosen from clicks, buttons or markers.
 
@@ -443,6 +469,8 @@ def usable_eyes_gaze(rec: Path, timeline: pd.DataFrame, t_start: float, t_end: f
     iv = pd.DataFrame({"start": charts.start_pupil_s, "end": charts.end_pupil_s})
     eg_all = eye_gaze(rec, K, D, float(iv.start.min()) - 1.0, float(iv.end.max()) + 1.0)
     eyes, share = usable_eyes(eg_all, iv, EYE_GOOD_CONF, USABLE_MIN_FRAC)
+    if single:
+        eyes = str(max(share, key=lambda e: share[e]))
     eg = eye_gaze(rec, K, D, t_start - 2.0, t_end + 1.0)
     g = combine(eg, eyes, t_start, t_end, MID, EYE_GRID_HZ, smooth_s).dropna(subset=["x"])
     g["frame"] = np.clip(np.searchsorted(world_ts, g.timestamp.to_numpy(), side="right") - 1, 0, len(world_ts) - 1)
@@ -464,6 +492,10 @@ def usable_eyes_gaze(rec: Path, timeline: pd.DataFrame, t_start: float, t_end: f
                   f"(eye 0 alone {a0:.1%}, eye 1 alone {a1:.1%}; {runs} episodes)")]  # fmt: skip
         info |= {"chart_bins_eye0_alone": round(a0, 4), "chart_bins_eye1_alone": round(a1, 4),
                  "chart_one_eye_episodes": runs}  # fmt: skip
+    elif single:
+        other = "1" if eyes == "0" else "0"
+        steps = [f"EYE {eyes} ONLY: the most confident eye ({shares}); eye {other} not used"]
+        info["method"] = "single_eye"
     else:
         other = "1" if eyes == "0" else "0"
         why = "not usable" if share[int(eyes)] >= USABLE_MIN_FRAC else "neither usable; the better one"
@@ -600,6 +632,8 @@ def main() -> None:
     corr.add_argument("--usable-eyes", action="store_true",
                       help="eye(s) with >= 75%% of chart samples at confidence >= 0.8, averaged if both, smoothed, "
                            "no shift")  # fmt: skip
+    corr.add_argument("--single-eye", action="store_true",
+                      help="only the eye with more chart samples at confidence >= 0.8, smoothed, no shift")
     ap.add_argument(
         "--fixations-csv",
         action="store_true",
@@ -620,6 +654,8 @@ def main() -> None:
         kind = RECORDED_KIND[args.recorded]
     if args.usable_eyes:
         kind = "usable_eyes"
+    if args.single_eye:
+        kind = "single_eye"
     args.out_dir = args.out_dir or f"videos_{kind}"
     pdir: Path = args.participant_dir
     pid = pdir.name
@@ -684,9 +720,9 @@ def main() -> None:
             content_wh, screen_off, args.smooth_ms / 1000)  # fmt: skip
         gaze = gaze[gaze.frame.isin(w_idx)]
         print(f"gaze: {correction['label']}")
-    if args.usable_eyes:
+    if args.usable_eyes or args.single_eye:
         gaze, fixations, correction = usable_eyes_gaze(rec, timeline, t_start, t_end, chart, world_ts,
-                                                       args.smooth_ms / 1000)  # fmt: skip
+                                                       args.smooth_ms / 1000, args.single_eye)  # fmt: skip
         gaze = gaze[gaze.frame.isin(w_idx)]
         print(f"gaze: {correction['label']}")
     if args.fixations_csv:
@@ -698,7 +734,7 @@ def main() -> None:
     homs = homs[homs.world_index.isin(w_idx)]
     gaze = map_points(gaze, homs, K, D)
     gaze_csv = out_dir_path(pdir, args.out_dir) / f"{pid}_{args.block}-{args.task}_{kind}_gaze.csv"
-    cols = ["timestamp", "frame", "confidence", "x", "y", "sx", "sy"] + (["eyes_present"] if args.usable_eyes else [])
+    cols = ["timestamp", "frame", "confidence", "x", "y", "sx", "sy"] + (["eyes_present"] if args.usable_eyes or args.single_eye else [])
     gaze[cols].round(6).to_csv(gaze_csv, index=False)
     screen_w = round(content_wh[0] / content_wh[1] * TOP_H / 2) * 2
     scale = TOP_H / content_wh[1]
@@ -761,8 +797,10 @@ def main() -> None:
             world_note = f"corrected gaze: {correction['label']}" if correction else "raw gaze, no correction"
             if correction.get("method") in ("auto", "next_aligned"):
                 world_note = "cleaned gaze (steps above)"
-            if str(correction.get("method", "")).startswith("recorded_") or correction.get("method") == "usable_eyes":
+            if str(correction.get("method", "")).startswith("recorded_") or correction.get("method") in ("usable_eyes", "single_eye"):
                 world_note = "gaze: steps in the title bar"
+            if correction.get("method") == "single_eye":
+                world_note = f"gaze: EYE {correction['eyes']} ONLY (most confident)"
             if correction.get("method") == "eye_select":
                 world_note = f"gaze: {correction['label']}"
             if correction.get("method") == "next_button":
@@ -797,7 +835,9 @@ def main() -> None:
                 cv2.circle(frame, (28, y0 + 92), 10, col, -1, cv2.LINE_AA)
                 put(frame, f"gaze confidence {mean_txt}  ({len(cf)} samples, {np.mean(cf < MID):.0%} below {MID})",
                     (48, y0 + 100), 0.8)  # fmt: skip
-                if correction.get("eyes") == "01" and "eyes_present" in d:
+                if correction.get("method") == "single_eye":
+                    put(frame, f"eye {correction['eyes']} only", (760, y0 + 100), 0.8, (0, 110, 220))
+                elif correction.get("eyes") == "01" and "eyes_present" in d:
                     ep = str(d.eyes_present.mode().iloc[0])
                     txt, col = (("both eyes", (90, 90, 90)) if ep == "01" else
                                 (f"eye {ep} only (eye {1 - int(ep)} dropped out)", (0, 110, 220)))  # fmt: skip
@@ -832,7 +872,7 @@ def main() -> None:
             "task": {"block": args.block, "task": args.task, "chart_pupil_s": chart, "fixation_cross_pupil_s": cross_t},
             "window": {"start_pupil_s": t_start, "end_pupil_s": t_end, "pad_s": args.pad, "fps": FPS, "frames": len(T)},
             "gaze": {"source": ("per-eye monocular mapping of pupil.pldata (pupil_analysis.eye_gaze)"
-                                if args.eyes or args.auto_gaze or args.next_align or args.usable_eyes
+                                if args.eyes or args.auto_gaze or args.next_align or args.usable_eyes or args.single_eye
                                 else "recorded (Pupil Capture gaze.pldata)"), "corrected": bool(correction),
                      "correction": correction or None,
                      "min_confidence": args.gaze_min_confidence,
