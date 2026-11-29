@@ -923,3 +923,14 @@ All shifts are measured from the data. Only the parameters behind the measuremen
   (p2 line/range, p3 area/value, p4 area/value, line/range, area/range, p5 stackarea, p6 line/value) are 150–520 px.
   They are the size of the gap between the plot and the Next button: in those tasks the last fixation was most
   likely on the chart, and the offset moves the whole task's gaze by that much.
+
+## TLX by task order (`tlx_order.ipynb`)
+
+Checks whether NASA-TLX ratings drift over the 15 trials. Block order and within-block task order differ per
+participant (`block_index`, `trial` in `<pid>_trials.csv`), but position is partly confounded with chart (stacked area
+was block 1 for P03, P04, P06), so each test is run on raw ratings and on **chart-adjusted** ratings (rating minus the
+chart × task mean over participants minus the participant mean, plus the grand mean; exact for this fully crossed
+5 × 15 design). Tests: per-participant Spearman; OLS `score ~ trial + C(participant) + C(item)` with a within-participant
+permutation p (5,000 shuffles of trial numbers), since OLS p treats the 75 ratings as independent; Friedman/RM-ANOVA on
+block position; position inside the block and first-in-block vs rest (Wilcoxon). Built from a builder script and
+executed with nbclient.
