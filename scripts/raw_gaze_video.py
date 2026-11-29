@@ -63,7 +63,7 @@ from typing import Any
 import cv2
 import numpy as np
 import pandas as pd
-from screen_mapping import content_homographies
+from screen_mapping import cached_cross, content_homographies
 from sync_video import (
     FPS,
     TOP_H,
@@ -77,10 +77,10 @@ from sync_video import (
 )
 
 from pupil_analysis.aoi import aois_from_frame, color_bgr, draw_aois, label_points
-from pupil_analysis.drift import apply_offsets
+from pupil_analysis.drift import apply_offsets, cross_offsets, guard_offsets
 from pupil_analysis.eye_gaze import combine, eye_gaze, select_eyes
 from pupil_analysis.fixations import detect_fixations, gaze_3d
-from pupil_analysis.gaze import correct_gaze, validation_offsets
+from pupil_analysis.gaze import correct_gaze, smooth_gaze, validation_offsets
 from pupil_analysis.io import load_frame_lookup, load_gaze, load_pldata
 from pupil_analysis.next_button import next_offset
 from pupil_analysis.provenance import write_record
@@ -352,6 +352,81 @@ def next_aligned_gaze(rec: Path, pdir: Path, block: str, task: str, t_start: flo
                        "validation_error_px": err, "next_offset": summary, "next_box": list(box)}  # fmt: skip
 
 
+RECORDED_KIND = {"filtered": "filtered_smoothed", "validation": "validation_shift", "cross": "cross_shift",
+                 "next": "next_shift"}  # fmt: skip
+
+
+def recorded_variant_gaze(variant: str, rec: Path, pdir: Path, block: str, task: str, t_start: float, t_end: float,
+                          chart: tuple[float, float], world_ts: np.ndarray, homs: pd.DataFrame, K: np.ndarray,
+                          D: np.ndarray, timeline: pd.DataFrame, content_wh, screen_off: float,
+                          smooth_s: float) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:  # fmt: skip
+    """`--recorded`: Capture's recorded gaze (eye models mixed, as recorded), samples < MID dropped, binned at
+    EYE_GRID_HZ and smoothed with a centred running median of `smooth_s`; then, unless `variant` is "filtered", ONE
+    constant shift over the whole video:
+
+    - validation: the validation offset (`pupil_analysis.gaze`, gaze >= 0.8 vs Capture's validation markers),
+      interpolated at chart onset.
+    - cross: this task's fixation-cross offset (`pupil_analysis.drift.cross_offsets`) measured on the recorded gaze
+      >= MID, with no validation offset first. Applied even where the per-task guard would turn it off (reported).
+    - next: the last fixation before the Next press moved onto the Next button's centre (`next_offset`, no gap limit).
+
+    Fixations: `raw_fixations` on the recorded gaze (unsmoothed; the detector itself drops samples <= 0.6), shifted
+    by the same offset. The shift (`shift_dx_px`, `shift_dy_px`, world px, +y = gaze was above the target) is
+    subtracted from the gaze.
+    """
+    g = smooth_gaze(load_gaze(rec, min_confidence=0.0, source="recorded"), t_start, t_end, MID, EYE_GRID_HZ, smooth_s)
+    g["frame"] = np.clip(np.searchsorted(world_ts, g.timestamp.to_numpy(), side="right") - 1, 0, len(world_ts) - 1)
+    fix = raw_fixations(rec, t_start - 1.0, t_end)
+    steps = ["recorded gaze (eye models mixed)", f"samples < {MID} confidence dropped",
+             f"smoothing: {smooth_s * 1000:.0f} ms running median"]  # fmt: skip
+    info: dict[str, Any] = {"method": f"recorded_{variant}", "min_confidence": MID, "grid_hz": EYE_GRID_HZ,
+                            "smooth_median_s": smooth_s}  # fmt: skip
+    dx = dy = None  # normalized world shift
+    if variant == "validation":
+        off = validation_offsets(rec, load_gaze(rec, min_confidence=0.8, source="recorded"))
+        dx, dy = float(np.interp(chart[0], off.t, off.dx)), float(np.interp(chart[0], off.t, off.dy))
+        steps.append(f"validation shift ({dx * 1280:+.0f}, {dy * 720:+.0f} px, at chart onset)")
+        info["validation_offsets_px"] = [[round(a * 1280, 1), round(b * 720, 1)] for a, b in zip(off.dx, off.dy)]
+        info["validation_times_rel_chart_s"] = [round(t - chart[0], 1) for t in off.t]
+    elif variant == "cross":
+        targets, positions = cached_cross(pdir, rec, timeline, homs, K, D, content_wh, screen_off)
+        all_off = guard_offsets(cross_offsets(load_gaze(rec, min_confidence=MID, source="recorded"), targets,
+                                              positions, K, D))  # fmt: skip
+        r = all_off[(all_off.block == block) & (all_off.task == task)]
+        if r.empty or not np.isfinite(r.dx.iloc[0]):
+            steps.append("NO cross shift: cross not found or too few gaze samples on it")
+        else:
+            o = r.iloc[0]
+            dx, dy = float(o.dx), float(o.dy)
+            steps.append(f"fixation-cross shift ({o.dx_px:+.0f}, {o.dy_px:+.0f} px)")
+            info |= {"cross_n_samples": int(o.n), "cross_spread_px": round(float(o.spread_px), 1),
+                     "per_task_guard_would_apply": bool(o.applied), "per_task_guard_reason": str(o.get("reason", ""))}  # fmt: skip
+    elif variant == "next":
+        a = pd.read_csv(pdir / f"{pdir.name}_aois.csv")
+        nb = a[(a.block == block) & (a.task == task) & (a.aoi == "next")]
+        if nb.empty:
+            steps.append("NO Next shift: no Next button AOI for this task")
+        else:
+            b = nb.iloc[0]
+            box = (float(b.x0), float(b.y0), float(b.x1), float(b.y1))
+            o = next_offset(fix, chart[1], box, world_ts, homs, K, D, np.inf)
+            info["next_offset"] = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in o.items()}
+            if o["applied"]:
+                dx, dy = float(o["dx"]), float(o["dy"])
+                steps.append(f"Next-button shift ({o['dx_px']:+.0f}, {o['dy_px']:+.0f} px) from the last fixation "
+                             f"({o['fix_start_rel_s']:+.2f} s to {o['fix_end_rel_s']:+.2f} s around the press)")  # fmt: skip
+            else:
+                steps.append(f"NO Next shift: {o['reason']}")
+    if dx is not None and dy is not None:
+        g = g.assign(x=g.x - dx, y=g.y - dy)
+        fix = fix.assign(x=fix.x - dx, y=fix.y - dy)
+    info |= {"label": "; ".join(steps), "steps": steps,
+             "shift_dx_px": None if dx is None else round(dx * 1280, 1),
+             "shift_dy_px": None if dy is None else round(dy * 720, 1),
+             "sign": "subtracted from the gaze over the whole video; world px, +y = gaze was above the target"}  # fmt: skip
+    return g, fix, info
+
+
 def title_bar(width: int, pid: str, block: str, task: str, steps: list[str]) -> np.ndarray:
     """Top bar: participant and task in large type, then the gaze correction steps applied to this video."""
     img = np.full((TITLE_H, width, 3), 40, np.uint8)
@@ -474,6 +549,14 @@ def main() -> None:
     corr.add_argument("--auto-gaze", action="store_true",
                       help="the cleaned gaze chosen by scripts/choose_gaze.py: eye(s), offsets and smoothing as "
                            "needed (videos_cleaned)")  # fmt: skip
+    corr.add_argument("--recorded", choices=list(RECORDED_KIND),
+                      help="recorded gaze, low confidence dropped and smoothed, then one shift: none (filtered), "
+                           "validation, cross or next")  # fmt: skip
+    ap.add_argument(
+        "--fixations-csv",
+        action="store_true",
+        help="also write <video>_fixations.csv (the fixations drawn, times from chart onset)",
+    )
     ap.add_argument("--choice", choices=["answer", "next"], default="answer",
                     help="with --auto-gaze: the choice fitted to the answer clicks or to the Next presses "
                          "(videos_cleaned or videos_cleaned_next)")  # fmt: skip
@@ -485,6 +568,8 @@ def main() -> None:
         kind = f"cleaned_{args.choice}"
     if args.next_align:
         kind = "next_aligned"
+    if args.recorded:
+        kind = RECORDED_KIND[args.recorded]
     args.out_dir = args.out_dir or f"videos_{kind}"
     pdir: Path = args.participant_dir
     pid = pdir.name
@@ -543,6 +628,18 @@ def main() -> None:
         gaze, fixations, correction = apply_next_correction(pdir, args.block, args.task, gaze, fixations, chart[1],
                                                             world_ts, homs, K, D, NEXT_MAX_GAP_S)  # fmt: skip
         print(f"correction: {correction['label']}")
+    if args.recorded:
+        gaze, fixations, correction = recorded_variant_gaze(
+            args.recorded, rec, pdir, args.block, args.task, t_start, t_end, chart, world_ts, homs, K, D, timeline,
+            content_wh, screen_off, args.smooth_ms / 1000)  # fmt: skip
+        gaze = gaze[gaze.frame.isin(w_idx)]
+        print(f"gaze: {correction['label']}")
+    if args.fixations_csv:
+        f = fixations[(fixations.end > t_start) & (fixations.start < t_end)]
+        pd.DataFrame({"id": f.id.astype(int), "start_pupil_s": f.start, "start_s": f.start - chart[0],
+                      "end_s": f.end - chart[0], "duration_ms": f.duration_ms, "x": f.x, "y": f.y,
+                      "in_chart": (f.start >= chart[0]) & (f.start < chart[1])}).round(4).to_csv(
+            out_dir_path(pdir, args.out_dir) / f"{pid}_{args.block}-{args.task}_{kind}_fixations.csv", index=False)  # fmt: skip
     homs = homs[homs.world_index.isin(w_idx)]
     gaze = map_points(gaze, homs, K, D)
     gaze_csv = out_dir_path(pdir, args.out_dir) / f"{pid}_{args.block}-{args.task}_{kind}_gaze.csv"
@@ -608,6 +705,8 @@ def main() -> None:
             world_note = f"corrected gaze: {correction['label']}" if correction else "raw gaze, no correction"
             if correction.get("method") in ("auto", "next_aligned"):
                 world_note = "cleaned gaze (steps above)"
+            if str(correction.get("method", "")).startswith("recorded_"):
+                world_note = "gaze: steps in the title bar"
             if correction.get("method") == "eye_select":
                 world_note = f"gaze: {correction['label']}"
             if correction.get("method") == "next_button":

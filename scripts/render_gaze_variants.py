@@ -1,0 +1,101 @@
+"""Render one task's video in five gaze versions side by side in folders, plus a fixation / shift summary.
+
+    PYTHONPATH=scripts uv run python scripts/render_gaze_variants.py p5 --tasks area/range
+    PYTHONPATH=scripts uv run python scripts/render_gaze_variants.py p2 p5 --tasks area/range line/value --jobs 3
+
+Writes `recordings/gaze_variants/<n>_<name>/<pid>_<block>-<task>_<kind>.mp4` (+ `.provenance.json`, `_gaze.csv`,
+`_fixations.csv`), using `scripts/raw_gaze_video.py`:
+
+1. `1_raw`: Capture's recorded gaze as it is (eye models mixed, every confidence drawn, no smoothing, no shift).
+2. `2_filtered_smoothed`: the same gaze, samples < 0.6 confidence dropped, 100 ms running median (`--recorded filtered`).
+3. `3_validation_shift`: 2 + the validation offset at chart onset (`--recorded validation`).
+4. `4_cross_shift`: 2 + this task's fixation-cross offset (`--recorded cross`).
+5. `5_next_shift`: 2 + the offset that puts the last fixation before the Next press on the Next button (`--recorded next`).
+
+Fixations in every version: Pupil Player's dispersion algorithm on the recorded gaze (confidence > 0.6, unsmoothed);
+versions 3-5 only move them. `recordings/gaze_variants/fixation_summary.csv`: per participant, task and version, the
+fixation count, the first and last fixation's start (s from chart onset), and the shift applied (world px).
+"""
+
+import argparse
+import json
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pandas as pd
+
+ROOT = Path("recordings")
+OUT = ROOT / "gaze_variants"
+VARIANTS = {  # folder: (raw_gaze_video.py flags, file kind)
+    "1_raw": ([], "raw"),
+    "2_filtered_smoothed": (["--recorded", "filtered"], "filtered_smoothed"),
+    "3_validation_shift": (["--recorded", "validation"], "validation_shift"),
+    "4_cross_shift": (["--recorded", "cross"], "cross_shift"),
+    "5_next_shift": (["--recorded", "next"], "next_shift"),
+}
+
+
+def render(pid: str, block: str, task: str, folder: str) -> str:
+    flags, _ = VARIANTS[folder]
+    log = OUT / folder / "logs" / f"{pid}_{block}-{task}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["uv", "run", "python", "scripts/raw_gaze_video.py", str(ROOT / pid), block, task,
+           "--out-dir", f"../gaze_variants/{folder}", "--fixations-csv", *flags]  # fmt: skip
+    with log.open("w") as fh:
+        ok = subprocess.run(cmd, check=False, stdout=fh, stderr=subprocess.STDOUT).returncode == 0
+    return f"{pid} {block}/{task} {folder}: {'ok' if ok else f'FAILED, see {log}'}"
+
+
+def summary_row(pid: str, block: str, task: str, folder: str) -> dict:
+    _, kind = VARIANTS[folder]
+    stem = OUT / folder / f"{pid}_{block}-{task}_{kind}"
+    prov = json.loads(stem.with_suffix(".provenance.json").read_text())
+    f = pd.read_csv(f"{stem}_fixations.csv").sort_values("start_s")
+    corr = prov["gaze"]["correction"] or {}
+    chart_s = prov["task"]["chart_pupil_s"][1] - prov["task"]["chart_pupil_s"][0]
+    in_chart = f[f.in_chart.astype(bool)]
+    return {
+        "participant": pid, "block": block, "task": task, "version": folder,
+        "n_fixations_video": len(f), "n_fixations_chart": len(in_chart),
+        "first_fixation_start_s": f.start_s.iloc[0] if len(f) else None,
+        "last_fixation_start_s": f.start_s.iloc[-1] if len(f) else None,
+        "first_fixation_start_chart_s": in_chart.start_s.iloc[0] if len(in_chart) else None,
+        "last_fixation_start_chart_s": in_chart.start_s.iloc[-1] if len(in_chart) else None,
+        "video_start_s": round(prov["window"]["start_pupil_s"] - prov["task"]["chart_pupil_s"][0], 3),
+        "chart_duration_s": round(chart_s, 3),
+        "shift_dx_px": corr.get("shift_dx_px"), "shift_dy_px": corr.get("shift_dy_px"),
+        "gaze": corr.get("label", "recorded gaze, no change"),
+    }  # fmt: skip
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("pids", nargs="+")
+    ap.add_argument("--tasks", nargs="+", default=["area/range"], help="block/task, e.g. area/range")
+    ap.add_argument("--versions", nargs="+", default=list(VARIANTS), choices=list(VARIANTS))
+    ap.add_argument("--jobs", type=int, default=3)
+    args = ap.parse_args()
+    jobs = [(p, *bt.split("/"), v) for p in args.pids for bt in args.tasks for v in args.versions]
+    with ThreadPoolExecutor(args.jobs) as ex:
+        for msg in ex.map(lambda j: render(*j), jobs):
+            print(msg, flush=True)
+    rows = []
+    for j in jobs:
+        try:
+            rows.append(summary_row(*j))
+        except FileNotFoundError as e:
+            print(f"no summary for {j}: {e}")
+    path = OUT / "fixation_summary.csv"
+    new = pd.DataFrame(rows)
+    if path.exists():  # keep rows not rerun
+        old = pd.read_csv(path)
+        keys = ["participant", "block", "task", "version"]
+        old = old[~old.set_index(keys).index.isin(new.set_index(keys).index)]
+        new = pd.concat([old, new]).sort_values(keys)
+    new.round(3).to_csv(path, index=False)
+    print(f"wrote {path}")
+
+
+if __name__ == "__main__":
+    main()
