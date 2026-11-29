@@ -898,6 +898,21 @@ All shifts are measured from the data. Only the parameters behind the measuremen
 - The detector is greedy from the start of its window. Videos detect from 1 s before the video start, so a video
   that starts at a different time (`--pre-chart-s`) can split the same gaze slightly differently.
 
+### Gaze-version videos (`scripts/render_gaze_variants.py` → `recordings/gaze_variants/`)
+
+- One task in five versions, all on Capture's recorded gaze (eye models mixed), so each step is seen on its own:
+  `1_raw` (as recorded, every confidence); `2_filtered_smoothed` (< 0.6 dropped, 120 Hz bins, 100 ms running median,
+  `pupil_analysis.gaze.smooth_gaze`); `3_validation_shift`, `4_cross_shift`, `5_next_shift` = version 2 plus ONE
+  constant shift over the whole video (`raw_gaze_video.py --recorded`).
+  - Validation: offset interpolated at chart onset (gaze ≥ 0.8). Cross: this task's cross offset on the recorded
+    gaze ≥ 0.6, no validation offset first; applied even if the per-task guard would not (reported). Next: last
+    fixation before the press onto the button centre, no gap limit.
+- Fixations: Player's algorithm on the unsmoothed recorded gaze in every version; 3–5 only move them, so the counts
+  and times are the same in all five. `fixation_summary.csv`: counts, first/last fixation start (s from chart onset,
+  over the video and over the chart) and the shift (world px, +y = gaze was above the target).
+- p5 area/range (2026-11-29): 190 fixations in the video, 169 during the chart. Shifts: validation (−7, −18),
+  cross (+10, −59; spread 13 px, guard passes), Next (+120, +8; last fixation −0.44 to −0.20 s before the press).
+
 ### Next-aligned videos (`--next-align`; `NEXT_ALIGN=1 PRE_CHART_S=1 scripts/render_raw_gaze_videos.sh` → `videos_next_aligned/`)
 
 - User's rule: the last fixation before the Next press is on the Next button. One offset per task moves that
