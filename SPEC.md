@@ -910,6 +910,12 @@ All shifts are measured from the data. Only the parameters behind the measuremen
 - Fixations: Player's algorithm on the unsmoothed recorded gaze in every version; 3–5 only move them, so the counts
   and times are the same in all five. `fixation_summary.csv`: counts, first/last fixation start (s from chart onset,
   over the video and over the chart) and the shift (world px, +y = gaze was above the target).
+- `6_usable_eyes_smoothed` (`--usable-eyes`; user's rule, 2026-11-29): per-eye gaze. Usable eye = ≥ 75% of its samples
+  over all the participant's charts at confidence ≥ 0.8 (`eye_gaze.usable_eyes`); nothing is chosen from clicks,
+  buttons or markers. Both usable → averaged; in a 120 Hz bin where one has no sample ≥ 0.6, the other alone
+  (`eyes_present` in `_gaze.csv`, shown in the strip, share and episodes in the title and summary). < 0.6 dropped,
+  100 ms median, no shift. Fixations on this gaze, unsmoothed. p2: eye 1 only (49% / 98%), 249 chart fixations.
+  p5: both (96% / 88%), one eye alone in 3.6% of chart bins (29 episodes), 192 chart fixations.
 - p5 area/range (2026-11-29): 190 fixations in the video, 169 during the chart. Shifts: validation (−7, −18),
   cross (+10, −59; spread 13 px, guard passes), Next (+120, +8; last fixation −0.44 to −0.20 s before the press).
 

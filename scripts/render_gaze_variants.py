@@ -11,9 +11,12 @@ Writes `recordings/gaze_variants/<n>_<name>/<pid>_<block>-<task>_<kind>.mp4` (+ 
 3. `3_validation_shift`: 2 + the validation offset at chart onset (`--recorded validation`).
 4. `4_cross_shift`: 2 + this task's fixation-cross offset (`--recorded cross`).
 5. `5_next_shift`: 2 + the offset that puts the last fixation before the Next press on the Next button (`--recorded next`).
+6. `6_usable_eyes_smoothed`: per-eye gaze, not the recorded one. Usable eye = >= 75% of its samples over all charts
+   at confidence >= 0.8; both usable -> averaged, and where one drops out the other alone (noted per bin and counted);
+   samples < 0.6 dropped, 100 ms running median, no shift (`--usable-eyes`).
 
-Fixations in every version: Pupil Player's dispersion algorithm on the recorded gaze (confidence > 0.6, unsmoothed);
-versions 3-5 only move them. `recordings/gaze_variants/fixation_summary.csv`: per participant, task and version, the
+Fixations: Pupil Player's dispersion algorithm on the unsmoothed gaze (confidence > 0.6): the recorded gaze in 1-5
+(3-5 only move them), the usable-eye gaze in 6. `recordings/gaze_variants/fixation_summary.csv`: per participant, task and version, the
 fixation count, the first and last fixation's start (s from chart onset), and the shift applied (world px).
 """
 
@@ -33,6 +36,7 @@ VARIANTS = {  # folder: (raw_gaze_video.py flags, file kind)
     "3_validation_shift": (["--recorded", "validation"], "validation_shift"),
     "4_cross_shift": (["--recorded", "cross"], "cross_shift"),
     "5_next_shift": (["--recorded", "next"], "next_shift"),
+    "6_usable_eyes_smoothed": (["--usable-eyes"], "usable_eyes"),
 }
 
 
@@ -65,6 +69,9 @@ def summary_row(pid: str, block: str, task: str, folder: str) -> dict:
         "video_start_s": round(prov["window"]["start_pupil_s"] - prov["task"]["chart_pupil_s"][0], 3),
         "chart_duration_s": round(chart_s, 3),
         "shift_dx_px": corr.get("shift_dx_px"), "shift_dy_px": corr.get("shift_dy_px"),
+        "eyes": corr.get("eyes"),
+        "chart_one_eye_share": (round(corr["chart_bins_eye0_alone"] + corr["chart_bins_eye1_alone"], 4)
+                                if "chart_bins_eye0_alone" in corr else None),
         "gaze": corr.get("label", "recorded gaze, no change"),
     }  # fmt: skip
 

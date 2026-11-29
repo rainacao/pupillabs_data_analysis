@@ -93,7 +93,8 @@ def combine(eg: pd.DataFrame, eyes: str, t0: float, t1: float, min_conf: float, 
     `grid_hz` grid (mean per eye and bin), averaged across the kept eyes present in the bin, then a centred running
     median over `median_s` (0 = none). Bins without data stay NaN and the median skips them.
 
-    Returns `timestamp` (bin centre), `x`, `y`, `confidence` (mean of the samples used), `n_eyes`, and the
+    Returns `timestamp` (bin centre), `x`, `y`, `confidence` (mean of the samples used), `n_eyes`, `eyes_present`
+    ("0", "1" or "01": the kept eyes with samples in the bin; when one is missing the bin is that eye alone), and the
     unsmoothed mean `gx`, `gy`, `gz` (for fixation detection).
     """
     use = eg[eg.eye.isin([int(e) for e in eyes]) & (eg.confidence >= min_conf)
@@ -103,7 +104,9 @@ def combine(eg: pd.DataFrame, eyes: str, t0: float, t1: float, min_conf: float, 
     b = ((use.timestamp - t0) // dt).astype(int)
     cols = ["x", "y", "confidence", "gx", "gy", "gz"]
     per_eye = use.assign(bin=b).groupby(["bin", "eye"])[cols].mean()
-    both = per_eye.groupby(level="bin")[cols].mean().assign(n_eyes=per_eye.groupby(level="bin").size())
+    present = per_eye.reset_index().groupby("bin").eye.agg(lambda e: "".join(str(int(x)) for x in sorted(e)))
+    both = per_eye.groupby(level="bin")[cols].mean().assign(n_eyes=per_eye.groupby(level="bin").size(),
+                                                           eyes_present=present)  # fmt: skip
     g = both.reindex(range(n_bins))
     if median_s > 0:
         w = max(1, round(median_s * grid_hz))
@@ -112,3 +115,18 @@ def combine(eg: pd.DataFrame, eyes: str, t0: float, t1: float, min_conf: float, 
         g.loc[both.reindex(range(n_bins)).x.isna(), ["x", "y"]] = np.nan
     g.insert(0, "timestamp", t0 + (np.arange(n_bins) + 0.5) * dt)
     return g.reset_index(drop=True)
+
+
+def usable_eyes(eg: pd.DataFrame, intervals: pd.DataFrame, good_conf: float = 0.8,
+                min_good_frac: float = 0.75) -> tuple[str, dict[int, float]]:  # fmt: skip
+    """Eyes usable over all `intervals` pooled (`start`, `end`): those with at least `min_good_frac` of their samples
+    at confidence >= `good_conf`. Neither passes -> the one with the larger share. Returns ("0" | "1" | "01", shares).
+    """
+    t = eg.timestamp.to_numpy()
+    inside = np.zeros(len(eg), bool)
+    for a, b in zip(intervals.start.to_numpy(), intervals.end.to_numpy()):
+        inside |= (t >= a) & (t < b)
+    s = eg[inside]
+    share = {e: float((s[s.eye == e].confidence >= good_conf).mean()) if (s.eye == e).any() else 0.0 for e in (0, 1)}
+    keep = [e for e in (0, 1) if share[e] >= min_good_frac] or [max(share, key=lambda e: share[e])]
+    return "".join(map(str, keep)), share
