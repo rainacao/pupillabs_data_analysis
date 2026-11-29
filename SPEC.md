@@ -921,7 +921,7 @@ All shifts are measured from the data. Only the parameters behind the measuremen
   cross shift (p5: (−7, −18) + (+17, −41) = (+10, −59)). Starts 1 s before the chart.
 - `8_single_usable_eye_smoothed` (`--single-eye`): only the eye with the larger share of chart samples ≥ 0.8, named in
   the title, the world label and the strip; otherwise as version 6. Starts 1 s before the chart. p2: eye 1 (98% vs 49%),
-  the same gaze as p2's version 6, 241 chart fixations vs 249 there (the detector starts 1 s before a later video
+  the same gaze as p2's version 6, 241 chart fixations vs 249 there (not checked; probably because the detector starts 1 s before a later video
   start, which changes its segmentation).
 - p5 area/range (2026-11-29): 190 fixations in the video, 169 during the chart. Shifts: validation (−7, −18),
   cross (+10, −59; spread 13 px, guard passes), Next (+120, +8; last fixation −0.44 to −0.20 s before the press).
