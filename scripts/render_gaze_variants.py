@@ -87,10 +87,20 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("pids", nargs="+")
     ap.add_argument("--tasks", nargs="+", default=["area/range"], help="block/task, e.g. area/range")
-    ap.add_argument("--versions", nargs="+", default=list(VARIANTS), choices=list(VARIANTS))
+    ap.add_argument("--versions", nargs="+", choices=list(VARIANTS),
+                    help="default: all fixed versions, or none when --shift is given")  # fmt: skip
     ap.add_argument("--jobs", type=int, default=3)
+    ap.add_argument("--shift", type=float, nargs=2, action="append", metavar=("DX", "DY"),
+                    help="render 9_manual_shift/<dx>_<dy>/ with this shift (world px, +y = gaze was above the "
+                         "target), on version 2's gaze, from 1 s before the chart; repeatable")  # fmt: skip
     args = ap.parse_args()
-    jobs = [(p, *bt.split("/"), v) for p in args.pids for bt in args.tasks for v in args.versions]
+    versions = args.versions if args.versions is not None else ([] if args.shift else list(VARIANTS))
+    for dx, dy in args.shift or []:
+        key = f"9_manual_shift/{dx:+.0f}_{dy:+.0f}"
+        VARIANTS[key] = (["--recorded", "manual", "--shift", str(dx), str(dy), "--pre-chart-s", "1"],
+                         f"manual_shift_{dx:+.0f}_{dy:+.0f}")  # fmt: skip
+        versions.append(key)
+    jobs = [(p, *bt.split("/"), v) for p in args.pids for bt in args.tasks for v in versions]
     with ThreadPoolExecutor(args.jobs) as ex:
         for msg in ex.map(lambda j: render(*j), jobs):
             print(msg, flush=True)
