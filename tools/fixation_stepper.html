@@ -115,6 +115,12 @@ td.memo { max-width: 120px; overflow: hidden; text-overflow: ellipsis; color: va
     </div>
 
     <div class="panel">
+      <h2><span>Label summary</span><label class="small"><input type="checkbox" id="sumChart" checked> chart only</label></h2>
+      <div id="summary"></div>
+      <p class="small">Per label: fixation count and total fixation time; the bar is the share of the labelled time.</p>
+    </div>
+
+    <div class="panel">
       <h2><span>Settings</span></h2>
       <div class="settings">
         <span>Labels</span><input type="text" id="labelSet" title="Comma-separated; keys 1-9 in this order">
@@ -177,6 +183,10 @@ function csvCell(v) { const s = String(v ?? ""); return /[",\n]/.test(s) ? '"' +
 
 // ---------- loading ----------
 async function handleFiles(files) {
+  // video first: loading it restores the saved labels, which would otherwise overwrite a labels CSV in the same batch
+  const isVideo = f => /\.(mp4|mov|webm|m4v)$/i.test(f.name);
+  files = [...files].sort((a, b) => isVideo(b) - isVideo(a));
+  const labelRows = [];
   for (const f of files) {
     const n = f.name.toLowerCase();
     if (/\.(mp4|mov|webm|m4v)$/.test(n)) {
@@ -186,13 +196,14 @@ async function handleFiles(files) {
       try { S.prov = JSON.parse(await f.text()); S.provName = f.name; } catch (e) { alert("Could not read " + f.name); }
     } else if (n.endsWith(".csv")) {
       const rows = parseCSV(await f.text()), cols = Object.keys(rows[0] || {});
-      if (cols.includes("duration_ms") && cols.includes("start_s")) { S.fixRows = rows; S.fixName = f.name; }
+      if (cols.includes("label") && cols.includes("id")) { labelRows.push(...rows); } // exported labels also have start_s, duration_ms
+      else if (cols.includes("duration_ms") && cols.includes("start_s")) { S.fixRows = rows; S.fixName = f.name; }
       else if (cols.includes("timestamp") && cols.includes("x")) { S.gazeRows = rows; S.gazeName = f.name; }
-      else if (cols.includes("label") && cols.includes("id")) { importLabels(rows); }
       else alert(f.name + ": not a fixations, gaze or labels CSV I know");
     }
   }
   build();
+  if (labelRows.length) importLabels(labelRows);
 }
 
 function build() {
@@ -303,8 +314,12 @@ function update() {
 }
 
 function sizeCanvas(c) {
-  const r = window.devicePixelRatio || 1, w = c.clientWidth, h = +c.getAttribute("height");
-  if (c.width !== Math.round(w * r)) { c.width = Math.round(w * r); c.height = Math.round(h * r); c.style.height = h + "px"; }
+  // CSS height read once from the markup; the backing store is w*r × h*r (re-reading `height` after it was scaled
+  // by devicePixelRatio made the canvas double in height on every resize on retina screens)
+  if (!c.dataset.h) c.dataset.h = c.getAttribute("height");
+  const r = window.devicePixelRatio || 1, w = c.clientWidth, h = +c.dataset.h;
+  c.style.height = h + "px";
+  if (c.width !== Math.round(w * r) || c.height !== Math.round(h * r)) { c.width = Math.round(w * r); c.height = Math.round(h * r); }
   const x = c.getContext("2d"); x.setTransform(r, 0, 0, r, 0, 0); return [x, w, h];
 }
 function drawTimeline(c, t0, t1, detail) {
@@ -414,6 +429,21 @@ function table() {
   });
   const done = S.fix.filter(label).length;
   $("count").textContent = `${done} / ${S.fix.length} labelled${filt !== "all" ? ` · ${n} shown` : ""}`;
+  summary();
+}
+function summary() {
+  const fs = $("sumChart").checked ? S.fix.filter(f => f.inChart) : S.fix;
+  const by = new Map();
+  fs.forEach(f => { const l = label(f) || ""; const a = by.get(l) || { n: 0, ms: 0 }; a.n++; a.ms += f.ms; by.set(l, a); });
+  const tot = [...by].filter(([l]) => l).reduce((s, [, a]) => s + a.ms, 0) || 1;
+  const order = [...S.labelSet, ...[...by.keys()].filter(l => l && !S.labelSet.includes(l)), ""];
+  $("summary").innerHTML = `<table><thead><tr><th>label</th><th>n</th><th>time</th><th style="width:40%">share</th></tr></thead><tbody>` +
+    order.filter(l => by.has(l)).map(l => {
+      const a = by.get(l), ci = S.labelSet.indexOf(l), col = l ? PALETTE[(ci < 0 ? 8 : ci) % PALETTE.length] : css("--muted");
+      const pct = l ? a.ms / tot * 100 : 0;
+      return `<tr><td><span class="swatch" style="background:${col}"></span>${l || "unlabelled"}</td><td>${a.n}</td>` +
+        `<td>${(a.ms / 1000).toFixed(2)} s</td><td>${l ? `<span style="display:inline-block;height:9px;width:${pct.toFixed(1)}%;background:${col};border-radius:2px"></span> ${pct.toFixed(0)}%` : ""}</td></tr>`;
+    }).join("") + "</tbody></table>";
 }
 function scrollRow() {
   document.querySelectorAll("#rows tr").forEach(r => r.classList.toggle("sel", +r.dataset.i === S.sel));
@@ -463,6 +493,7 @@ $("bPlay").onclick = () => video.paused ? video.play() : video.pause();
 $("bGap").onclick = playMovement; $("bUnl").onclick = nextUnlabelled;
 $("speed").onchange = e => { video.playbackRate = +e.target.value; };
 $("filter").onchange = table;
+$("sumChart").onchange = summary;
 $("bExport").onclick = exportLabels;
 $("bImport").onclick = () => $("importFile").click();
 $("importFile").onchange = async e => { const f = e.target.files[0]; if (f) importLabels(parseCSV(await f.text())); };
