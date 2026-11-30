@@ -926,6 +926,21 @@ All shifts are measured from the data. Only the parameters behind the measuremen
 - p5 area/range (2026-11-29): 190 fixations in the video, 169 during the chart. Shifts: validation (−7, −18),
   cross (+10, −59; spread 13 px, guard passes), Next (+120, +8; last fixation −0.44 to −0.20 s before the press).
 
+### Fixation stepper (`tools/fixation_stepper.html`)
+
+- Local page for labelling fixations in any rendered video: open the `.mp4` with its `_fixations.csv`, and optionally
+  `_gaze.csv` and `.provenance.json` (all read in the browser, nothing uploaded). Works with every video folder that
+  writes these files (`gaze_variants/*`, `videos_*` after `scripts/video_fixations.py`).
+- Video time of chart onset = chart onset − video window start, from the provenance; without it, estimated from the
+  first gaze sample, or set by hand. A jump lands on the first 60 fps frame at or after the fixation's start.
+- ← → fixation, Shift+← → one frame, space play/pause, G plays from the previous fixation through this one, 1–9 label
+  (editable label set, optional auto-advance), 0 clear, U next unlabelled, N note. Two timelines: whole video and
+  10 s around the cursor with gaze speed.
+- Movement before each fixation: gap, displacement between fixation centres, and the gaze path length between them
+  (world px, from the gaze CSV); flagged "large" above a threshold the user sets (default 100 px, hand-set).
+- Labels persist in the browser per video file name and export as `<video>_labels.csv` (with the movement columns);
+  importing that CSV restores them.
+
 ### Gaze shift picker (`scripts/shift_picker.py` → `recordings/gaze_variants/shift_picker.html`)
 
 - Standalone page to choose a manual `--shift` by eye: one still per annotation stroke (screen recording after
