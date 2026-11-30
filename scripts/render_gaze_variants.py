@@ -93,12 +93,24 @@ def main() -> None:
     ap.add_argument("--shift", type=float, nargs=2, action="append", metavar=("DX", "DY"),
                     help="render 9_manual_shift/<dx>_<dy>/ with this shift (world px, +y = gaze was above the "
                          "target), on version 2's gaze, from 1 s before the chart; repeatable")  # fmt: skip
+    ap.add_argument(
+        "--shift-base",
+        choices=["filtered", "single_eye"],
+        default="filtered",
+        help="gaze the --shift is applied to: version 2 (recorded, filtered) or version 8 (single eye)",
+    )
     args = ap.parse_args()
     versions = args.versions if args.versions is not None else ([] if args.shift else list(VARIANTS))
     for dx, dy in args.shift or []:
-        key = f"9_manual_shift/{dx:+.0f}_{dy:+.0f}"
-        VARIANTS[key] = (["--recorded", "manual", "--shift", str(dx), str(dy), "--pre-chart-s", "1"],
-                         f"manual_shift_{dx:+.0f}_{dy:+.0f}")  # fmt: skip
+        tag = f"{dx:+.0f}_{dy:+.0f}"
+        if args.shift_base == "single_eye":
+            key = f"9_manual_shift/single_eye_{tag}"
+            VARIANTS[key] = (["--single-eye", "--shift", str(dx), str(dy), "--pre-chart-s", "1"],
+                             f"single_eye_shift_{tag}")  # fmt: skip
+        else:
+            key = f"9_manual_shift/{tag}"
+            VARIANTS[key] = (["--recorded", "manual", "--shift", str(dx), str(dy), "--pre-chart-s", "1"],
+                             f"manual_shift_{tag}")  # fmt: skip
         versions.append(key)
     jobs = [(p, *bt.split("/"), v) for p in args.pids for bt in args.tasks for v in versions]
     with ThreadPoolExecutor(args.jobs) as ex:

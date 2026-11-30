@@ -926,6 +926,23 @@ All shifts are measured from the data. Only the parameters behind the measuremen
 - p5 area/range (2026-11-29): 190 fixations in the video, 169 during the chart. Shifts: validation (−7, −18),
   cross (+10, −59; spread 13 px, guard passes), Next (+120, +8; last fixation −0.44 to −0.20 s before the press).
 
+### Gaze shift picker (`scripts/shift_picker.py` → `recordings/gaze_variants/shift_picker.html`)
+
+- Standalone page to choose a manual `--shift` by eye: one still per annotation stroke (screen recording after
+  pen-up), the stroke's ink highlighted, the gaze from 0.3 s before pen-down to 0.5 s after pen-up, DX/DY sliders in
+  world px, and the median distance (screen px) from pen-down gaze to the stroke's ink. Copyable render command.
+- Ink: pixels in the chart box that got darker by > 60 grey levels between 0.15 s before pen-down and 0.25 s after
+  pen-up; blobs < 400 px dropped (cursor crosshair). Erased strokes are found too (the export loses their points).
+- A shift moves each sample on screen by its own Jacobian (screen px per world px through its frame's homography).
+- Fit: grid ±250 px, step 2, minimum median distance over all strokes; per-stroke fits show consistency.
+- Base gaze: `filtered` (version 2) or `single_eye` (version 8). The reference shifts (validation, cross, Next) are
+  only shown for `filtered`, where they were measured. `render_gaze_variants.py --shift DX DY --shift-base single_eye`
+  renders the chosen shift on the single-eye gaze (`raw_gaze_video.py --single-eye --shift`).
+- First results (2026-11-30), median distance unshifted → fitted, screen px: p2 area/range single eye 177 → 81 at
+  (+30, +6), 7 of 9 per-stroke fits within ~±25 px of it; p2 filtered 526 → 230 at (−72, −46); p5 line/range
+  single eye 355 → 164 at (+60, −46), filtered 523 → 98 at (+64, −58), both far from p5's cross shift (−72, +20).
+  The user notes people do not always look at the line they draw, so the fit is a starting point, not a calibration.
+
 ### Next-aligned videos (`--next-align`; `NEXT_ALIGN=1 PRE_CHART_S=1 scripts/render_raw_gaze_videos.sh` → `videos_next_aligned/`)
 
 - User's rule: the last fixation before the Next press is on the Next button. One offset per task moves that

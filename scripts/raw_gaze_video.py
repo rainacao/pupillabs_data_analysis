@@ -644,7 +644,8 @@ def main() -> None:
         help="only the eye with more chart samples at confidence >= 0.8, smoothed, no shift",
     )
     ap.add_argument("--shift", type=float, nargs=2, metavar=("DX", "DY"),
-                    help="with --recorded manual: shift in world px subtracted from the gaze (+y = gaze was above)")  # fmt: skip
+                    help="shift in world px subtracted from the gaze (+y = gaze was above); with --recorded manual on version 2's "
+                         "gaze, otherwise on top of the chosen gaze mode")  # fmt: skip
     ap.add_argument(
         "--fixations-csv",
         action="store_true",
@@ -669,6 +670,8 @@ def main() -> None:
         kind = "usable_eyes"
     if args.single_eye:
         kind = "single_eye"
+    if args.shift and args.recorded != "manual":
+        kind = f"{kind}_shift_{args.shift[0]:+.0f}_{args.shift[1]:+.0f}"
     args.out_dir = args.out_dir or f"videos_{kind}"
     pdir: Path = args.participant_dir
     pid = pdir.name
@@ -737,6 +740,17 @@ def main() -> None:
         gaze, fixations, correction = usable_eyes_gaze(rec, timeline, t_start, t_end, chart, world_ts,
                                                        args.smooth_ms / 1000, args.single_eye)  # fmt: skip
         gaze = gaze[gaze.frame.isin(w_idx)]
+        print(f"gaze: {correction['label']}")
+    if args.shift and args.recorded != "manual":  # a manual shift on top of any other gaze mode
+        sdx, sdy = args.shift[0] / 1280, args.shift[1] / 720
+        gaze = gaze.assign(x=gaze.x - sdx, y=gaze.y - sdy)
+        fixations = fixations.assign(x=fixations.x - sdx, y=fixations.y - sdy)
+        step = f"manual shift ({args.shift[0]:+.0f}, {args.shift[1]:+.0f} px)"
+        raw_prev: Any = correction.get("steps") or [correction.get("label", "")]
+        prev = [str(x) for x in list(raw_prev) if x]
+        steps_all = [*prev, step]
+        correction = {**correction, "steps": steps_all, "label": "; ".join(steps_all)}
+        correction |= {"shift_dx_px": args.shift[0], "shift_dy_px": args.shift[1]}
         print(f"gaze: {correction['label']}")
     if args.fixations_csv:
         f = fixations[(fixations.end > t_start) & (fixations.start < t_end)]
