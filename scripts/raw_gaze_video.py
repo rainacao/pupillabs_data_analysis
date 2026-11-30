@@ -646,6 +646,9 @@ def main() -> None:
     ap.add_argument("--shift", type=float, nargs=2, metavar=("DX", "DY"),
                     help="shift in world px subtracted from the gaze (+y = gaze was above); with --recorded manual on version 2's "
                          "gaze, otherwise on top of the chosen gaze mode")  # fmt: skip
+    ap.add_argument("--next-shift", action="store_true",
+                    help="after the chosen gaze mode: shift so its last fixation before the Next press is on the "
+                         "Next button's centre (no gap limit)")  # fmt: skip
     ap.add_argument(
         "--fixations-csv",
         action="store_true",
@@ -670,6 +673,8 @@ def main() -> None:
         kind = "usable_eyes"
     if args.single_eye:
         kind = "single_eye"
+    if args.next_shift:
+        kind = f"{kind}_next_shift"
     if args.shift and args.recorded != "manual":
         kind = f"{kind}_shift_{args.shift[0]:+.0f}_{args.shift[1]:+.0f}"
     args.out_dir = args.out_dir or f"videos_{kind}"
@@ -741,13 +746,36 @@ def main() -> None:
                                                        args.smooth_ms / 1000, args.single_eye)  # fmt: skip
         gaze = gaze[gaze.frame.isin(w_idx)]
         print(f"gaze: {correction['label']}")
+    if args.next_shift:  # Next-button shift on top of the chosen gaze mode, from its own fixations
+        a = pd.read_csv(pdir / f"{pid}_aois.csv")
+        nb = a[(a.block == args.block) & (a.task == args.task) & (a.aoi == "next")]
+        if nb.empty:
+            o: dict = {"applied": False, "reason": "no Next button AOI for this task"}
+        else:
+            b = nb.iloc[0]
+            o = next_offset(fixations, chart[1], (float(b.x0), float(b.y0), float(b.x1), float(b.y1)), world_ts, homs,
+                            K, D, np.inf)  # fmt: skip
+        if o["applied"]:
+            gaze = gaze.assign(x=gaze.x - o["dx"], y=gaze.y - o["dy"])
+            fixations = fixations.assign(x=fixations.x - o["dx"], y=fixations.y - o["dy"])
+            step = (f"Next-button shift ({o['dx_px']:+.0f}, {o['dy_px']:+.0f} px) from the last fixation "
+                    f"({o['fix_start_rel_s']:+.2f} s to {o['fix_end_rel_s']:+.2f} s around the press)")  # fmt: skip
+        else:
+            step = f"NO Next shift: {o['reason']}"
+        raw_steps: Any = correction.get("steps") or [correction.get("label", "")]
+        steps_ns = [*(str(x) for x in list(raw_steps) if x and x != "no shift"), step]
+        correction = {**correction, "steps": steps_ns, "label": "; ".join(steps_ns),
+                      "next_offset": {k: (round(v, 4) if isinstance(v, float) else v) for k, v in o.items()},
+                      "shift_dx_px": round(o["dx_px"], 1) if o["applied"] else None,
+                      "shift_dy_px": round(o["dy_px"], 1) if o["applied"] else None}  # fmt: skip
+        print(f"gaze: {correction['label']}")
     if args.shift and args.recorded != "manual":  # a manual shift on top of any other gaze mode
         sdx, sdy = args.shift[0] / 1280, args.shift[1] / 720
         gaze = gaze.assign(x=gaze.x - sdx, y=gaze.y - sdy)
         fixations = fixations.assign(x=fixations.x - sdx, y=fixations.y - sdy)
         step = f"manual shift ({args.shift[0]:+.0f}, {args.shift[1]:+.0f} px)"
         raw_prev: Any = correction.get("steps") or [correction.get("label", "")]
-        prev = [str(x) for x in list(raw_prev) if x]
+        prev = [str(x) for x in list(raw_prev) if x and x != "no shift"]
         steps_all = [*prev, step]
         correction = {**correction, "steps": steps_all, "label": "; ".join(steps_all)}
         correction |= {"shift_dx_px": args.shift[0], "shift_dy_px": args.shift[1]}

@@ -19,6 +19,7 @@ Writes `recordings/gaze_variants/<n>_<name>/<pid>_<block>-<task>_<kind>.mp4` (+ 
 8. `8_single_usable_eye_smoothed`: per-eye gaze from ONLY the eye with the larger share of chart samples at
    confidence >= 0.8 (named in the title, the world-panel label and the strip); < 0.6 dropped, 100 ms median, no
    shift; starts 1 s before the chart (`--single-eye`).
+10. `10_single_eye_next_shift`: 8 + the Next-button shift measured on its own fixations (`--single-eye --next-shift`).
 
 Fixations: Pupil Player's dispersion algorithm on the unsmoothed gaze (confidence > 0.6): the recorded gaze in 1-5
 (3-5 only move them), the usable-eye gaze in 6. `recordings/gaze_variants/fixation_summary.csv`: per participant, task and version, the
@@ -44,6 +45,7 @@ VARIANTS = {  # folder: (raw_gaze_video.py flags, file kind)
     "6_usable_eyes_smoothed": (["--usable-eyes"], "usable_eyes"),
     "7_validation_cross_shift": (["--recorded", "validation_cross", "--pre-chart-s", "1"], "validation_cross_shift"),
     "8_single_usable_eye_smoothed": (["--single-eye", "--pre-chart-s", "1"], "single_eye"),
+    "10_single_eye_next_shift": (["--single-eye", "--next-shift", "--pre-chart-s", "1"], "single_eye_next_shift"),
 }
 
 
