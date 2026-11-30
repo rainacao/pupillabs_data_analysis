@@ -919,6 +919,8 @@ All shifts are measured from the data. Only the parameters behind the measuremen
 - `7_validation_cross_shift` (`--recorded validation_cross`): validation offset at chart onset, then the cross offset
   measured on that shifted gaze (as `videos_aoi`, always applied). Both are constants, so the total equals version 4's
   cross shift (p5: (−7, −18) + (+17, −41) = (+10, −59)). Starts 1 s before the chart.
+- `10_single_eye_next_shift` (`--single-eye --next-shift`): version 8 + the Next-button shift from its own last
+  fixation before the press (no gap limit). p5 area/range: eye 0, (+91, +12) px from a fixation −0.47 to −0.31 s.
 - `8_single_usable_eye_smoothed` (`--single-eye`): only the eye with the larger share of chart samples ≥ 0.8, named in
   the title, the world label and the strip; otherwise as version 6. Starts 1 s before the chart. p2: eye 1 (98% vs 49%),
   the same gaze as p2's version 6, 241 chart fixations vs 249 there (not checked; probably because the detector starts 1 s before a later video
@@ -934,7 +936,9 @@ All shifts are measured from the data. Only the parameters behind the measuremen
 - Video time of chart onset = chart onset − video window start, from the provenance; without it, estimated from the
   first gaze sample, or set by hand. A jump lands on the first 60 fps frame at or after the fixation's start.
 - ← → fixation, Shift+← → one frame, space play/pause, G plays from the previous fixation through this one, 1–9 label
-  (editable label set, optional auto-advance), 0 clear, U next unlabelled, N note. Two timelines: whole video and
+  (editable label set, optional auto-advance, off by default), 0 clear, U next unlabelled, M memo (multi-line, saved
+  as typed to the fixation selected when the box got focus; focusing it pauses the video; Esc leaves, Ctrl/⌘+Enter
+  goes to the next fixation). The fixation table scrolls inside its own box, never the page. Two timelines: whole video and
   10 s around the cursor with gaze speed.
 - Movement before each fixation: gap, displacement between fixation centres, and the gaze path length between them
   (world px, from the gaze CSV); flagged "large" above a threshold the user sets (default 100 px, hand-set).
