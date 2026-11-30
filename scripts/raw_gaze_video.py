@@ -57,6 +57,8 @@ the world-camera lag. Pen, option and slide times come from `<pid>_event_timelin
 
 import argparse
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -606,6 +608,23 @@ def timeline_panel(width: int, t0: float, t1: float, cross: tuple[float, float],
     return img, to_x, (y_a - 10, y_b + 10)
 
 
+def faststart(path: Path) -> None:
+    """Move the mp4 index (moov) to the front so players show the duration and scrub bar at once.
+
+    OpenCV writes it at the end; QuickTime copes, but browser-based players (VS Code's preview, Chrome) may not.
+    """
+    if shutil.which("ffmpeg") is None:
+        print("ffmpeg not found: mp4 index left at the end of the file")
+        return
+    tmp = path.with_name(path.stem + ".faststart.mp4")
+    cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(path), "-c", "copy", "-movflags", "+faststart", str(tmp)]
+    if subprocess.run(cmd, check=False).returncode == 0:
+        tmp.replace(path)
+    else:
+        tmp.unlink(missing_ok=True)
+        print(f"ffmpeg faststart failed for {path}; file left as written")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("participant_dir", type=Path)
@@ -922,6 +941,7 @@ def main() -> None:
         writer.release()
         world.close()
         screen.close()
+    faststart(out)
     print(f"wrote {out} ({len(T)} frames, {len(T) / FPS:.1f} s)")
 
     sync_params_path = pdir / f"{pid}_sync_params.json"
