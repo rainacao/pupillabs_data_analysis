@@ -61,6 +61,13 @@ td.memo { max-width: 120px; overflow: hidden; text-overflow: ellipsis; color: va
 .settings input[type=text] { width: 100%; }
 .settings input[type=number] { width: 110px; }
 .keys { columns: 2; font-size: 12px; color: var(--muted); margin: 0; padding-left: 16px; }
+.mx td, .mx th { text-align: center; padding: 3px 4px; }
+.mx th.row { text-align: left; }
+.mx td.z { color: var(--muted); }
+.seq { display: flex; flex-wrap: wrap; gap: 4px 2px; align-items: center; max-height: 260px; overflow: auto; font-size: 12.5px; }
+.seq .run { border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; cursor: pointer; white-space: nowrap; }
+.seq .run.sel { border-color: var(--text); font-weight: 600; }
+.seq .arr { color: var(--muted); }
 .empty { padding: 40px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; }
 </style>
 </head>
@@ -118,6 +125,20 @@ td.memo { max-width: 120px; overflow: hidden; text-overflow: ellipsis; color: va
       <h2><span>Label summary</span><label class="small"><input type="checkbox" id="sumChart" checked> chart only</label></h2>
       <div id="summary"></div>
       <p class="small">Per label: fixation count and total fixation time; the bar is the share of the labelled time.</p>
+    </div>
+
+    <div class="panel">
+      <h2><span>Transitions</span><label class="small"><input type="checkbox" id="trSkip"> skip unlabelled</label></h2>
+      <div style="overflow-x:auto"><div id="trans"></div></div>
+      <p class="small">Row = label of a fixation, column = label of the next one; cell = count, shaded by the row share (hover for %).
+        Uses the same fixations as the summary ("chart only"). Skip unlabelled: drop unlabelled fixations first, so their neighbours count as a transition.</p>
+    </div>
+
+    <div class="panel">
+      <h2><span>Sequence</span><span class="small" id="seqCount"></span></h2>
+      <div class="seq" id="seq"></div>
+      <p class="small">Labels in time order with repeats merged (×n fixations, total fixation time). Click a run to jump to its first fixation.</p>
+      <div class="bar"><button id="bSeqCopy" type="button">Copy sequence</button></div>
     </div>
 
     <div class="panel">
@@ -432,7 +453,7 @@ function table() {
   summary();
 }
 function summary() {
-  const fs = $("sumChart").checked ? S.fix.filter(f => f.inChart) : S.fix;
+  const fs = sumFix();
   const by = new Map();
   fs.forEach(f => { const l = label(f) || ""; const a = by.get(l) || { n: 0, ms: 0 }; a.n++; a.ms += f.ms; by.set(l, a); });
   const tot = [...by].filter(([l]) => l).reduce((s, [, a]) => s + a.ms, 0) || 1;
@@ -444,8 +465,58 @@ function summary() {
       return `<tr><td><span class="swatch" style="background:${col}"></span>${l || "unlabelled"}</td><td>${a.n}</td>` +
         `<td>${(a.ms / 1000).toFixed(2)} s</td><td>${l ? `<span style="display:inline-block;height:9px;width:${pct.toFixed(1)}%;background:${col};border-radius:2px"></span> ${pct.toFixed(0)}%` : ""}</td></tr>`;
     }).join("") + "</tbody></table>";
+  transitions(); sequence();
+}
+// fixations used by the summary, transitions and sequence; unlabelled → "" (shown as "unlabelled")
+function sumFix() { return $("sumChart").checked ? S.fix.filter(f => f.inChart) : S.fix; }
+const labCol = l => { const ci = S.labelSet.indexOf(l); return l ? PALETTE[(ci < 0 ? 8 : ci) % PALETTE.length] : css("--muted"); };
+const esc = v => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+function labelOrder(present) { return [...S.labelSet, ...[...present].filter(l => l && !S.labelSet.includes(l)), ""].filter(l => present.has(l)); }
+function transitions() {
+  let fs = sumFix().map(f => label(f) || "");
+  if ($("trSkip").checked) fs = fs.filter(Boolean);
+  const M = new Map(), present = new Set(fs);
+  for (let i = 1; i < fs.length; i++) { const k = fs[i - 1] + "\u0000" + fs[i]; M.set(k, (M.get(k) || 0) + 1); }
+  const ls = labelOrder(present), el = $("trans");
+  if (fs.length < 2) { el.innerHTML = '<p class="small">Fewer than two fixations.</p>'; return; }
+  const name = l => l || "unlabelled", acc = css("--accent");
+  const head = ls.map((l, k) => `<th title="${esc(name(l))}"><span class="swatch" style="background:${labCol(l)};margin:0"></span>${k + 1}</th>`).join("");
+  const rows = ls.map((a, k) => {
+    const tot = ls.reduce((s, b) => s + (M.get(a + "\u0000" + b) || 0), 0);
+    const cells = ls.map(b => {
+      const n = M.get(a + "\u0000" + b) || 0, p = tot ? n / tot : 0;
+      return `<td class="${n ? "" : "z"}" style="${n ? `background:color-mix(in srgb, ${acc} ${(p * 70).toFixed(0)}%, transparent)` : ""}"` +
+        ` title="${esc(name(a))} → ${esc(name(b))}: ${n} (${(p * 100).toFixed(0)}% of ${tot} from ${esc(name(a))})">${n || "·"}</td>`;
+    }).join("");
+    return `<tr><th class="row"><span class="swatch" style="background:${labCol(a)}"></span>${k + 1} ${esc(name(a))}</th>${cells}<td class="z">${tot}</td></tr>`;
+  }).join("");
+  el.innerHTML = `<table class="mx"><thead><tr><th class="row">from \\ to</th>${head}<th>Σ</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+let RUNS = [];
+function sequence() {
+  RUNS = [];
+  sumFix().forEach(f => {
+    const l = label(f) || "", r = RUNS[RUNS.length - 1];
+    if (r && r.l === l) { r.n++; r.ms += f.ms; r.ids.push(f.id); } else RUNS.push({ l, n: 1, ms: f.ms, i: S.fix.indexOf(f), ids: [f.id] });
+  });
+  $("seqCount").textContent = RUNS.length ? `${RUNS.length} runs` : "";
+  $("seq").innerHTML = RUNS.map((r, k) => (k ? '<span class="arr">→</span>' : "") +
+    `<span class="run" data-k="${k}" title="fixations ${esc(r.ids[0])}–${esc(r.ids[r.ids.length - 1])}, starts ${S.fix[r.i].s.toFixed(2)} s">` +
+    `<span class="swatch" style="background:${labCol(r.l)}"></span>${esc(r.l || "unlabelled")} ×${r.n} <span class="small">${(r.ms / 1000).toFixed(1)} s</span></span>`).join("");
+  $("seq").querySelectorAll(".run").forEach(e => { e.onclick = () => select(RUNS[+e.dataset.k].i, true); });
+  markRun();
+}
+function markRun() {
+  const id = S.sel >= 0 ? S.fix[S.sel].id : null;
+  $("seq").querySelectorAll(".run").forEach(e => e.classList.toggle("sel", id !== null && RUNS[+e.dataset.k].ids.includes(id)));
+}
+function copySequence() {
+  const t = RUNS.map(r => `${r.l || "unlabelled"} x${r.n}`).join(" -> ");
+  navigator.clipboard.writeText(t).then(() => { $("bSeqCopy").textContent = "Copied"; setTimeout(() => { $("bSeqCopy").textContent = "Copy sequence"; }, 1200); },
+    () => prompt("Copy:", t));
 }
 function scrollRow() {
+  markRun();
   document.querySelectorAll("#rows tr").forEach(r => r.classList.toggle("sel", +r.dataset.i === S.sel));
   const r = document.querySelector(`#rows tr[data-i="${S.sel}"]`), box = document.querySelector(".tablewrap");
   if (r && box) {  // scroll the table box only, never the page
@@ -494,6 +565,9 @@ $("bGap").onclick = playMovement; $("bUnl").onclick = nextUnlabelled;
 $("speed").onchange = e => { video.playbackRate = +e.target.value; };
 $("filter").onchange = table;
 $("sumChart").onchange = summary;
+$("trSkip").checked = store.get("fixstep:trSkip", false);
+$("trSkip").onchange = e => { store.set("fixstep:trSkip", e.target.checked); transitions(); };
+$("bSeqCopy").onclick = copySequence;
 $("bExport").onclick = exportLabels;
 $("bImport").onclick = () => $("importFile").click();
 $("importFile").onchange = async e => { const f = e.target.files[0]; if (f) importLabels(parseCSV(await f.text())); };

@@ -944,6 +944,10 @@ All shifts are measured from the data. Only the parameters behind the measuremen
   (world px, from the gaze CSV); flagged "large" above a threshold the user sets (default 100 px, hand-set).
 - Labels persist in the browser per video file name and export as `<video>_labels.csv` (with the movement columns);
   importing that CSV restores them.
+- Label summary, transitions and sequence (all over the same fixations: chart only, or the whole video): count and
+  time per label; a from → to matrix of consecutive fixations' labels (counts, shaded by row share; optionally skipping
+  unlabelled fixations so their neighbours count as a transition); the label sequence with repeats merged into runs
+  (×n, total fixation time), clickable to jump, copyable as text.
 
 ### Gaze shift picker (`scripts/shift_picker.py` → `recordings/gaze_variants/shift_picker.html`)
 
