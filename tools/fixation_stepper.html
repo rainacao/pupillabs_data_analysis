@@ -159,7 +159,13 @@ td.memo { max-width: 120px; overflow: hidden; text-overflow: ellipsis; color: va
 
 <script>
 "use strict";
-const PALETTE = ["#4c78a8", "#f58518", "#54a24b", "#b279a2", "#e45756", "#72b7b2", "#9d755d", "#bab0ac", "#eeca3b"];
+// 20 distinct label colours (Tableau 20): the 10 strong hues first, then their light partners; greys last so they
+// are not confused with "unlabelled". Labels past the 20th wrap around.
+const PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#bcbd22", "#17becf", "#393b79",
+  "#aec7e8", "#ffbb78", "#98df8a", "#ff9896", "#c5b0d5", "#c49c94", "#f7b6d2", "#dbdb8d", "#9edae5", "#7f7f7f"];
+const colIdx = k => PALETTE[k % PALETTE.length];
+const inkOn = hex => { const v = parseInt(hex.slice(1), 16), r = v >> 16, g = (v >> 8) & 255, b = v & 255;
+  return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? "#1c1c1a" : "#fff"; };  // readable text on a label colour
 const FPS = 60, W = 1280, H = 720;
 const $ = id => document.getElementById(id);
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -356,8 +362,8 @@ function drawTimeline(c, t0, t1, detail) {
   }
   S.fix.forEach((f, i) => {
     if (f.ve < t0 || f.vs > t1) return;
-    const l = label(f), ci = S.labelSet.indexOf(l);
-    x.fillStyle = l ? PALETTE[(ci < 0 ? 8 : ci) % PALETTE.length] : css("--muted");
+    const l = label(f);
+    x.fillStyle = l ? labCol(l) : css("--muted");
     x.globalAlpha = l ? 1 : .45;
     x.fillRect(X(f.vs), top, Math.max(1.5, X(f.ve) - X(f.vs)), fh); x.globalAlpha = 1;
     if (i === S.sel) { x.strokeStyle = css("--cursor"); x.lineWidth = 2; x.strokeRect(X(f.vs) - 1, top - 2, Math.max(3, X(f.ve) - X(f.vs)) + 2, fh + 4); }
@@ -400,7 +406,7 @@ function panel(t) {
   ].map(([a, b]) => `<span>${a}</span><span>${b}</span>`).join("");
   drawTraj(f, S.fix[i - 1]);
   document.querySelectorAll("#labelBtns button").forEach((b, k) => {
-    const on = label(f) === S.labelSet[k]; b.classList.toggle("on", on); b.style.background = on ? PALETTE[k % PALETTE.length] : "";
+    const on = label(f) === S.labelSet[k]; b.classList.toggle("on", on); b.style.background = on ? colIdx(k) : ""; b.style.color = on ? inkOn(colIdx(k)) : "";
   });
 }
 
@@ -439,11 +445,11 @@ function table() {
     if (filt === "chart" && !f.inChart) return;
     n++;
     const tr = document.createElement("tr"); tr.dataset.i = i; if (i === S.sel) tr.className = "sel";
-    const l = label(f), ci = S.labelSet.indexOf(l);
+    const l = label(f);
     const mv = isFinite(f.path) ? f.path : f.disp;
     tr.innerHTML = `<td>${f.id}</td><td>${f.s.toFixed(2)}</td><td>${f.ms.toFixed(0)}</td>` +
       `<td${isBig(f) ? ' class="flag"' : ""}>${isFinite(mv) ? mv.toFixed(0) : "–"}</td>` +
-      `<td>${l ? `<span class="swatch" style="background:${PALETTE[(ci < 0 ? 8 : ci) % PALETTE.length]}"></span>${l}` : ""}</td>` +
+      `<td>${l ? `<span class="swatch" style="background:${labCol(l)}"></span>${l}` : ""}</td>` +
       `<td class="memo" title="${(S.notes[f.id] || "").replace(/"/g, "&quot;")}">${(S.notes[f.id] || "").replace(/</g, "&lt;")}</td>`;
     tr.onclick = () => select(i, true);
     tb.appendChild(tr);
@@ -460,7 +466,7 @@ function summary() {
   const order = [...S.labelSet, ...[...by.keys()].filter(l => l && !S.labelSet.includes(l)), ""];
   $("summary").innerHTML = `<table><thead><tr><th>label</th><th>n</th><th>time</th><th style="width:40%">share</th></tr></thead><tbody>` +
     order.filter(l => by.has(l)).map(l => {
-      const a = by.get(l), ci = S.labelSet.indexOf(l), col = l ? PALETTE[(ci < 0 ? 8 : ci) % PALETTE.length] : css("--muted");
+      const a = by.get(l), col = labCol(l);
       const pct = l ? a.ms / tot * 100 : 0;
       return `<tr><td><span class="swatch" style="background:${col}"></span>${l || "unlabelled"}</td><td>${a.n}</td>` +
         `<td>${(a.ms / 1000).toFixed(2)} s</td><td>${l ? `<span style="display:inline-block;height:9px;width:${pct.toFixed(1)}%;background:${col};border-radius:2px"></span> ${pct.toFixed(0)}%` : ""}</td></tr>`;
@@ -469,7 +475,7 @@ function summary() {
 }
 // fixations used by the summary, transitions and sequence; unlabelled → "" (shown as "unlabelled")
 function sumFix() { return $("sumChart").checked ? S.fix.filter(f => f.inChart) : S.fix; }
-const labCol = l => { const ci = S.labelSet.indexOf(l); return l ? PALETTE[(ci < 0 ? 8 : ci) % PALETTE.length] : css("--muted"); };
+const labCol = l => { const ci = S.labelSet.indexOf(l); return l ? colIdx(ci < 0 ? S.labelSet.length : ci) : css("--muted"); };
 const esc = v => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 function labelOrder(present) { return [...S.labelSet, ...[...present].filter(l => l && !S.labelSet.includes(l)), ""].filter(l => present.has(l)); }
 function transitions() {
@@ -528,7 +534,7 @@ function scrollRow() {
 function renderLabelButtons() {
   const el = $("labelBtns"); el.innerHTML = "";
   S.labelSet.forEach((l, k) => {
-    const b = document.createElement("button"); b.innerHTML = `<span class="swatch" style="background:${PALETTE[k % PALETTE.length]}"></span>${l}${k < 9 ? ` <kbd>${k + 1}</kbd>` : ""}`;
+    const b = document.createElement("button"); b.innerHTML = `<span class="swatch" style="background:${colIdx(k)}"></span>${l}${k < 9 ? ` <kbd>${k + 1}</kbd>` : ""}`;
     b.onclick = () => setLabel(k); el.appendChild(b);
   });
   $("labelSet").value = S.labelSet.join(", ");
