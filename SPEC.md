@@ -948,6 +948,13 @@ All shifts are measured from the data. Only the parameters behind the measuremen
   time per label; a from → to matrix of consecutive fixations' labels (counts, shaded by row share; optionally skipping
   unlabelled fixations so their neighbours count as a transition); the label sequence with repeats merged into runs
   (×n, total fixation time), clickable to jump, copyable as text.
+  Summary and matrix export as CSV (`<video>_label_summary_{chart,all}.csv`, `<video>_transitions_{chart,all}[_skipunl].csv`).
+- Drawing: dropping the participant's `<pid>_event_timeline.csv` adds the task's pen strokes (`annotation_stroke`,
+  pen-down to pen-up; erased = `kept` False, drawn faint). Task from the provenance (else the video name); video time =
+  stroke pupil time − chart (`graph`) start + chart onset in the video. A fixation is "during drawing" if it overlaps a
+  stroke widened by a margin (default 0 s, hand-set). Panel: strokes, drawing time, per label the fixations during
+  drawing, % of drawing fixations and % of the label's fixations; ✎ on fixations, runs and the fixation panel.
+  Checked on p5 area-range (chart only): 14 of 169 fixations during 11 strokes, same as a pandas recount.
 
 ### Gaze shift picker (`scripts/shift_picker.py` → `recordings/gaze_variants/shift_picker.html`)
 

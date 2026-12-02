@@ -7,17 +7,17 @@
 <style>
 :root {
   --bg: #f5f4f0; --panel: #ffffff; --text: #1c1c1a; --muted: #6a6964; --line: #dbd9d2; --soft: #eeece6;
-  --accent: #2f6fd6; --fix: #e0a800; --gap: #e8590c; --move: #d6336c; --cursor: #111111;
+  --accent: #2f6fd6; --fix: #e0a800; --gap: #e8590c; --move: #d6336c; --cursor: #111111; --ann: #0f8a5f;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #161615; --panel: #21211e; --text: #ecebe5; --muted: #a3a29b; --line: #393832; --soft: #2b2b27;
-    --accent: #6ea0f0; --fix: #f2c230; --gap: #ff8a45; --move: #f06595; --cursor: #f4f4f0;
+    --accent: #6ea0f0; --fix: #f2c230; --gap: #ff8a45; --move: #f06595; --cursor: #f4f4f0; --ann: #3ecf8e;
   }
 }
 :root[data-theme="dark"] {
   --bg: #161615; --panel: #21211e; --text: #ecebe5; --muted: #a3a29b; --line: #393832; --soft: #2b2b27;
-  --accent: #6ea0f0; --fix: #f2c230; --gap: #ff8a45; --move: #f06595; --cursor: #f4f4f0;
+  --accent: #6ea0f0; --fix: #f2c230; --gap: #ff8a45; --move: #f06595; --cursor: #f4f4f0; --ann: #3ecf8e;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -68,6 +68,8 @@ td.memo { max-width: 120px; overflow: hidden; text-overflow: ellipsis; color: va
 .seq .run { border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; cursor: pointer; white-space: nowrap; }
 .seq .run.sel { border-color: var(--text); font-weight: 600; }
 .seq .arr { color: var(--muted); }
+.pen { color: var(--ann); font-weight: 700; }
+.stats { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 6px; font-variant-numeric: tabular-nums; }
 .empty { padding: 40px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; }
 </style>
 </head>
@@ -75,7 +77,7 @@ td.memo { max-width: 120px; overflow: hidden; text-overflow: ellipsis; color: va
 <header>
   <h1>Fixation Stepper</h1>
   <label class="drop" id="drop">
-    <span>Drop or <u>choose</u> a rendered video (.mp4) with its <b>_fixations.csv</b>, and optionally its <b>_gaze.csv</b> and <b>.provenance.json</b>. Files stay on this computer.</span>
+    <span>Drop or <u>choose</u> a rendered video (.mp4) with its <b>_fixations.csv</b>, and optionally its <b>_gaze.csv</b>, <b>.provenance.json</b> and the participant's <b>_event_timeline.csv</b> (annotation strokes). Files stay on this computer.</span>
     <input type="file" id="files" multiple hidden accept=".mp4,.mov,.webm,.csv,.json">
   </label>
   <div class="chips" id="chips"></div>
@@ -96,7 +98,7 @@ td.memo { max-width: 120px; overflow: hidden; text-overflow: ellipsis; color: va
     </div>
     <canvas class="tl" id="overview" height="70"></canvas>
     <canvas class="tl" id="detail" height="120"></canvas>
-    <p class="small">Top: the whole video. Bottom: 10 s around the cursor, with gaze speed (pink) when a gaze CSV is loaded. Click or drag on either to scrub. Fixation bars take their label's colour; orange gaps mark large eye movement between fixations.</p>
+    <p class="small">Top: the whole video. Bottom: 10 s around the cursor, with gaze speed (pink) when a gaze CSV is loaded. Click or drag on either to scrub. Fixation bars take their label's colour; orange gaps mark large eye movement between fixations; the green band under them marks pen strokes (faint: erased later).</p>
   </section>
 
   <aside>
@@ -125,11 +127,21 @@ td.memo { max-width: 120px; overflow: hidden; text-overflow: ellipsis; color: va
       <h2><span>Label summary</span><label class="small"><input type="checkbox" id="sumChart" checked> chart only</label></h2>
       <div id="summary"></div>
       <p class="small">Per label: fixation count and total fixation time; the bar is the share of the labelled time.</p>
+      <div class="bar"><button id="bSumCsv" type="button">Export summary CSV</button></div>
+    </div>
+
+    <div class="panel">
+      <h2><span>Drawing / annotation</span><span class="small" id="annCount"></span></h2>
+      <div id="ann"><p class="small">Load the participant's <b>_event_timeline.csv</b> to see the pen strokes.</p></div>
+      <p class="small">A fixation counts as during drawing if it overlaps a pen stroke (pen-down to pen-up, erased strokes included),
+        widened by the margin in Settings. "% of drawing": share of the fixations during drawing; "% of label": share of that label's fixations.
+        Same fixations as the summary ("chart only"). ✎ marks fixations and runs during drawing.</p>
     </div>
 
     <div class="panel">
       <h2><span>Transitions</span><label class="small"><input type="checkbox" id="trSkip"> skip unlabelled</label></h2>
       <div style="overflow-x:auto"><div id="trans"></div></div>
+      <div class="bar"><button id="bTrCsv" type="button">Export matrix CSV</button></div>
       <p class="small">Row = label of a fixation, column = label of the next one; cell = count, shaded by the row share (hover for %).
         Uses the same fixations as the summary ("chart only"). Skip unlabelled: drop unlabelled fixations first, so their neighbours count as a transition.</p>
     </div>
@@ -146,6 +158,7 @@ td.memo { max-width: 120px; overflow: hidden; text-overflow: ellipsis; color: va
       <div class="settings">
         <span>Labels</span><span style="display:flex;gap:6px"><input type="text" id="labelSet" title="Comma-separated; keys 1-9 in this order"><button id="bLabelReset" type="button" title="Back to the study codes">Reset</button></span>
         <span>Chart onset at</span><span><input type="number" id="chartAt" step="0.001"> s of video</span>
+        <span>Drawing margin</span><span><input type="number" id="annPad" step="0.05" min="0"> s around each stroke</span>
         <span>Large movement</span><span><input type="number" id="moveThr" step="5" min="0"> world px of gaze path</span>
       </div>
       <p class="small" id="timingNote"></p>
@@ -176,7 +189,7 @@ const S = {
   chartAt: null, chartAtSource: "", sel: -1,
   labels: {}, notes: {},
   labelSet: [],
-  moveThr: 100,
+  moveThr: 100, tlRows: null, strokes: [], annPad: 0,
 };
 
 // ---------- persistence (per video file) ----------
@@ -192,6 +205,7 @@ const DEFAULT_LABELS = ["DATA", "TASK", "Y_AXIS", "X_AXIS", "TITLE", "TOOLBAR", 
 const LABELSET_KEY = "fixstep:labelSet:v2";
 S.labelSet = store.get(LABELSET_KEY, [...DEFAULT_LABELS]);
 S.moveThr = store.get("fixstep:moveThr", S.moveThr);
+S.annPad = store.get("fixstep:annPad", S.annPad);
 
 // ---------- CSV ----------
 function parseCSV(text) {
@@ -226,10 +240,11 @@ async function handleFiles(files) {
       try { S.prov = JSON.parse(await f.text()); S.provName = f.name; } catch (e) { alert("Could not read " + f.name); }
     } else if (n.endsWith(".csv")) {
       const rows = parseCSV(await f.text()), cols = Object.keys(rows[0] || {});
-      if (cols.includes("label") && cols.includes("id")) { labelRows.push(...rows); } // exported labels also have start_s, duration_ms
+      if (cols.includes("event") && cols.includes("start_pupil_s")) { S.tlRows = rows; S.tlName = f.name; }
+      else if (cols.includes("label") && cols.includes("id")) { labelRows.push(...rows); } // exported labels also have start_s, duration_ms
       else if (cols.includes("duration_ms") && cols.includes("start_s")) { S.fixRows = rows; S.fixName = f.name; }
       else if (cols.includes("timestamp") && cols.includes("x")) { S.gazeRows = rows; S.gazeName = f.name; }
-      else alert(f.name + ": not a fixations, gaze or labels CSV I know");
+      else alert(f.name + ": not a fixations, gaze, labels or event-timeline CSV I know");
     }
   }
   build();
@@ -284,12 +299,38 @@ function build() {
       f.path = L; f.nGap = seg.length;
     }
   });
+  buildStrokes();
   chips(); renderLabelButtons(); table();
   const ready = video.src && S.fix.length;
   $("empty").style.display = video.src ? "none" : "block";
   if (ready && S.sel < 0) select(0, true); else update();
 }
 
+// pen strokes of this video's task from the event timeline, in video seconds (via the chart onset)
+function taskOf() {
+  const p = S.prov;
+  if (p && p.task && p.task.block) return [p.task.block, p.task.task];
+  const m = /^p\d+_([a-z]+)-([a-z]+)_/i.exec(S.videoName || S.fixName || "");
+  return m ? [m[1].toLowerCase(), m[2].toLowerCase()] : [null, null];
+}
+function buildStrokes() {
+  S.strokes = []; S.strokeNote = "";
+  if (!S.tlRows) return;
+  const [block, task] = taskOf();
+  if (!block) { S.strokeNote = "task unknown: load the .provenance.json"; return; }
+  const mine = S.tlRows.filter(r => r.block === block && r.task === task);
+  const chart = mine.find(r => r.event === "graph");
+  if (!chart) { S.strokeNote = `no chart for ${block}-${task} in the timeline`; return; }
+  const c0 = num(chart.start_pupil_s);
+  S.strokes = mine.filter(r => r.event === "annotation_stroke").map(r => ({
+    n: num(r.stroke_n), kept: String(r.kept) === "True", vs: num(r.start_pupil_s) - c0 + S.chartAt, ve: num(r.end_pupil_s) - c0 + S.chartAt,
+  })).filter(k => isFinite(k.vs)).sort((a, b) => a.vs - b.vs);
+}
+// index of the stroke a fixation overlaps (margin included), else -1
+function strokeOf(f) {
+  const m = S.annPad;
+  return S.strokes.findIndex(k => f.vs < k.ve + m && f.ve > k.vs - m);
+}
 function chips() {
   const c = $("chips"); c.innerHTML = "";
   const add = (name, ok, title) => { const s = document.createElement("span"); s.className = "chip" + (ok ? " ok" : ""); s.textContent = name; s.title = title || ""; c.appendChild(s); };
@@ -297,6 +338,7 @@ function chips() {
   add(S.fixRows ? `fixations ✓ ${S.fix.length}` : "fixations –", !!S.fixRows, S.fixName);
   add(S.gazeRows ? (S.gaze ? `gaze ✓ ${S.gaze.length}` : "gaze (needs timing)") : "gaze –", !!S.gaze, S.gazeName);
   add(S.prov ? "provenance ✓" : "provenance –", !!S.prov, S.provName);
+  add(S.tlRows ? (S.strokes.length ? `strokes ✓ ${S.strokes.length}` : `strokes: ${S.strokeNote || "none in this task"}`) : "strokes –", S.strokes.length > 0, S.tlName);
 }
 
 // ---------- selection & navigation ----------
@@ -372,13 +414,20 @@ function drawTimeline(c, t0, t1, detail) {
     if (i === S.sel) { x.strokeStyle = css("--cursor"); x.lineWidth = 2; x.strokeRect(X(f.vs) - 1, top - 2, Math.max(3, X(f.ve) - X(f.vs)) + 2, fh + 4); }
     if (detail && X(f.ve) - X(f.vs) > 18) { x.fillStyle = l ? "#fff" : css("--text"); x.font = "11px system-ui"; x.fillText("#" + f.id, X(f.vs) + 3, top + 13); }
   });
+  // pen strokes
+  const ay = top + fh + 2;
+  S.strokes.forEach(k => {
+    if (k.ve < t0 || k.vs > t1) return;
+    x.fillStyle = css("--ann"); x.globalAlpha = k.kept ? 1 : .4;
+    x.fillRect(X(k.vs), ay, Math.max(2, X(k.ve) - X(k.vs)), 5); x.globalAlpha = 1;
+  });
   if (detail && S.gaze) { // gaze speed
     const seg = S.gaze.filter(v => v.t >= t0 && v.t <= t1 && isFinite(v.v));
     const y0 = h - 6, span = h - top - fh - 16, vmax = 3000;
     x.strokeStyle = css("--move"); x.lineWidth = 1.2; x.beginPath();
     seg.forEach((v, k) => { const yy = y0 - Math.min(v.v / vmax, 1) * span; k ? x.lineTo(X(v.t), yy) : x.moveTo(X(v.t), yy); });
     x.stroke();
-    x.fillStyle = css("--muted"); x.font = "10px system-ui"; x.fillText(`gaze speed (0–${vmax} world px/s)`, 4, top + fh + 12);
+    x.fillStyle = css("--muted"); x.font = "10px system-ui"; x.fillText(`gaze speed (0–${vmax} world px/s)`, 4, top + fh + 18);
   }
   // ticks
   x.fillStyle = css("--muted"); x.font = "10px system-ui";
@@ -406,6 +455,7 @@ function panel(t) {
     ["from previous", i ? `${fmt(f.gap * 1000)} ms gap, ${fmt(f.disp)} px apart` : "first fixation"],
     ["gaze path", S.gaze ? (i ? `<span class="${big ? "flag" : ""}">${fmt(f.path)} px over ${f.nGap} samples${big ? " · large" : ""}</span>` : "–") : "load the gaze CSV"],
     ["label", label(f) || "–"],
+    ["drawing", S.strokes.length ? (strokeOf(f) >= 0 ? (k => `<span class="pen">✎ stroke ${k.n}${k.kept ? "" : " (erased)"}</span>`)(S.strokes[strokeOf(f)]) : "no") : "load the event timeline"],
   ].map(([a, b]) => `<span>${a}</span><span>${b}</span>`).join("");
   drawTraj(f, S.fix[i - 1]);
   document.querySelectorAll("#labelBtns button").forEach((b, k) => {
@@ -452,7 +502,7 @@ function table() {
     const mv = isFinite(f.path) ? f.path : f.disp;
     tr.innerHTML = `<td>${f.id}</td><td>${f.s.toFixed(2)}</td><td>${f.ms.toFixed(0)}</td>` +
       `<td${isBig(f) ? ' class="flag"' : ""}>${isFinite(mv) ? mv.toFixed(0) : "–"}</td>` +
-      `<td>${l ? `<span class="swatch" style="background:${labCol(l)}"></span>${l}` : ""}</td>` +
+      `<td>${l ? `<span class="swatch" style="background:${labCol(l)}"></span>${l}` : ""}${strokeOf(f) >= 0 ? ' <span class="pen" title="during drawing">✎</span>' : ""}</td>` +
       `<td class="memo" title="${(S.notes[f.id] || "").replace(/"/g, "&quot;")}">${(S.notes[f.id] || "").replace(/</g, "&lt;")}</td>`;
     tr.onclick = () => select(i, true);
     tb.appendChild(tr);
@@ -474,7 +524,7 @@ function summary() {
       return `<tr><td><span class="swatch" style="background:${col}"></span>${l || "unlabelled"}</td><td>${a.n}</td>` +
         `<td>${(a.ms / 1000).toFixed(2)} s</td><td>${l ? `<span style="display:inline-block;height:9px;width:${pct.toFixed(1)}%;background:${col};border-radius:2px"></span> ${pct.toFixed(0)}%` : ""}</td></tr>`;
     }).join("") + "</tbody></table>";
-  transitions(); sequence();
+  transitions(); sequence(); annotation();
 }
 // fixations used by the summary, transitions and sequence; unlabelled → "" (shown as "unlabelled")
 function sumFix() { return $("sumChart").checked ? S.fix.filter(f => f.inChart) : S.fix; }
@@ -487,6 +537,7 @@ function transitions() {
   const M = new Map(), present = new Set(fs);
   for (let i = 1; i < fs.length; i++) { const k = fs[i - 1] + "\u0000" + fs[i]; M.set(k, (M.get(k) || 0) + 1); }
   const ls = labelOrder(present), el = $("trans");
+  S.matrix = { ls, M };
   if (fs.length < 2) { el.innerHTML = '<p class="small">Fewer than two fixations.</p>'; return; }
   const name = l => l || "unlabelled", acc = css("--accent");
   const head = ls.map((l, k) => `<th title="${esc(name(l))}"><span class="swatch" style="background:${labCol(l)};margin:0"></span>${k + 1}</th>`).join("");
@@ -501,17 +552,68 @@ function transitions() {
   }).join("");
   el.innerHTML = `<table class="mx"><thead><tr><th class="row">from \\ to</th>${head}<th>Σ</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
+// per label: fixations, time, and overlap with drawing (also used by the summary export)
+function labelStats() {
+  const fs = sumFix(), by = new Map();
+  fs.forEach(f => {
+    const l = label(f) || "", a = by.get(l) || { n: 0, ms: 0, an: 0, ams: 0 }, pen = strokeOf(f) >= 0;
+    a.n++; a.ms += f.ms; if (pen) { a.an++; a.ams += f.ms; } by.set(l, a);
+  });
+  return { fs, by, ls: labelOrder(new Set(by.keys())) };
+}
+function annotation() {
+  const el = $("ann");
+  if (!S.tlRows) return;
+  if (!S.strokes.length) { $("annCount").textContent = ""; el.innerHTML = `<p class="small">No strokes: ${esc(S.strokeNote || "none in this task")}.</p>`; return; }
+  const { fs, by, ls } = labelStats();
+  const nPen = [...by.values()].reduce((s, a) => s + a.an, 0);
+  const drawS = S.strokes.reduce((s, k) => s + k.ve - k.vs, 0), erased = S.strokes.filter(k => !k.kept).length;
+  $("annCount").textContent = `${S.strokes.length} strokes`;
+  el.innerHTML = `<div class="stats"><span>${S.strokes.length} strokes${erased ? ` (${erased} erased)` : ""}</span><span>${drawS.toFixed(1)} s drawing</span>` +
+    `<span>${nPen} / ${fs.length} fixations during drawing</span></div>` +
+    `<table><thead><tr><th>label</th><th>during</th><th>% of drawing</th><th>% of label</th></tr></thead><tbody>` +
+    ls.map(l => { const a = by.get(l);
+      return `<tr><td><span class="swatch" style="background:${labCol(l)}"></span>${esc(l || "unlabelled")}</td><td>${a.an}</td>` +
+        `<td>${nPen ? (a.an / nPen * 100).toFixed(0) + "%" : "–"}</td><td>${(a.an / a.n * 100).toFixed(0)}%</td></tr>`; }).join("") +
+    "</tbody></table>" +
+    `<div class="seq" style="margin-top:8px">${S.strokes.map(k => `<span class="run" data-t="${k.vs}" title="${k.kept ? "kept" : "erased"} · ${(k.ve - k.vs).toFixed(2)} s">` +
+      `<span class="pen">✎</span> ${k.n} at ${(k.vs - S.chartAt >= 0 ? "+" : "")}${(k.vs - S.chartAt).toFixed(1)} s${k.kept ? "" : " (erased)"}</span>`).join("")}</div>`;
+  el.querySelectorAll(".run").forEach(e => { e.onclick = () => { video.pause(); seek(+e.dataset.t); const k = fixAt(+e.dataset.t); if (k >= 0) select(k, false); }; });
+}
+function download(name, lines) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.map(r => r.map(csvCell).join(",")).join("\n") + "\n"], { type: "text/csv" }));
+  a.download = (S.videoName || "fixations").replace(/\.[^.]+$/, "") + name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const scopeTag = () => $("sumChart").checked ? "_chart" : "_all";
+function exportSummary() {
+  const { fs, by, ls } = labelStats(), has = S.strokes.length > 0;
+  const lab = [...by].filter(([l]) => l).reduce((s, [, a]) => s + a.ms, 0) || 1, nPen = [...by.values()].reduce((s, a) => s + a.an, 0);
+  const head = ["label", "n_fixations", "time_s", "pct_of_labelled_time"].concat(has ? ["n_during_drawing", "time_during_drawing_s", "pct_of_drawing_fixations", "pct_of_label_fixations"] : []);
+  download(`_label_summary${scopeTag()}.csv`, [head].concat(ls.map(l => { const a = by.get(l);
+    return [l || "unlabelled", a.n, (a.ms / 1000).toFixed(3), l ? (a.ms / lab * 100).toFixed(1) : ""]
+      .concat(has ? [a.an, (a.ams / 1000).toFixed(3), nPen ? (a.an / nPen * 100).toFixed(1) : "", (a.an / a.n * 100).toFixed(1)] : []); }),
+    [["total", fs.length, (fs.reduce((s, f) => s + f.ms, 0) / 1000).toFixed(3), ""].concat(has ? [nPen, "", "", ""] : [])]));
+}
+function exportMatrix() {
+  if (!S.matrix) return;
+  const { ls, M } = S.matrix, name = l => l || "unlabelled";
+  download(`_transitions${scopeTag()}${$("trSkip").checked ? "_skipunl" : ""}.csv`, [["from \\ to", ...ls.map(name), "total"]].concat(
+    ls.map(a => { const r = ls.map(b => M.get(a + "\u0000" + b) || 0); return [name(a), ...r, r.reduce((s, v) => s + v, 0)]; })));
+}
 let RUNS = [];
 function sequence() {
   RUNS = [];
   sumFix().forEach(f => {
     const l = label(f) || "", r = RUNS[RUNS.length - 1];
-    if (r && r.l === l) { r.n++; r.ms += f.ms; r.ids.push(f.id); } else RUNS.push({ l, n: 1, ms: f.ms, i: S.fix.indexOf(f), ids: [f.id] });
+    const pen = strokeOf(f) >= 0;
+    if (r && r.l === l) { r.n++; r.ms += f.ms; r.ids.push(f.id); r.pen ||= pen; } else RUNS.push({ l, n: 1, ms: f.ms, i: S.fix.indexOf(f), ids: [f.id], pen });
   });
   $("seqCount").textContent = RUNS.length ? `${RUNS.length} runs` : "";
   $("seq").innerHTML = RUNS.map((r, k) => (k ? '<span class="arr">→</span>' : "") +
     `<span class="run" data-k="${k}" title="fixations ${esc(r.ids[0])}–${esc(r.ids[r.ids.length - 1])}, starts ${S.fix[r.i].s.toFixed(2)} s">` +
-    `<span class="swatch" style="background:${labCol(r.l)}"></span>${esc(r.l || "unlabelled")} ×${r.n} <span class="small">${(r.ms / 1000).toFixed(1)} s</span></span>`).join("");
+    `<span class="swatch" style="background:${labCol(r.l)}"></span>${esc(r.l || "unlabelled")} ×${r.n}${r.pen ? ' <span class="pen" title="during drawing">✎</span>' : ""} <span class="small">${(r.ms / 1000).toFixed(1)} s</span></span>`).join("");
   $("seq").querySelectorAll(".run").forEach(e => { e.onclick = () => select(RUNS[+e.dataset.k].i, true); });
   markRun();
 }
@@ -577,6 +679,9 @@ $("sumChart").onchange = summary;
 $("trSkip").checked = store.get("fixstep:trSkip", false);
 $("trSkip").onchange = e => { store.set("fixstep:trSkip", e.target.checked); transitions(); };
 $("bSeqCopy").onclick = copySequence;
+$("bSumCsv").onclick = exportSummary; $("bTrCsv").onclick = exportMatrix;
+$("annPad").value = S.annPad;
+$("annPad").onchange = e => { S.annPad = Math.max(0, +e.target.value || 0); store.set("fixstep:annPad", S.annPad); table(); update(); };
 $("bExport").onclick = exportLabels;
 $("bImport").onclick = () => $("importFile").click();
 $("importFile").onchange = async e => { const f = e.target.files[0]; if (f) importLabels(parseCSV(await f.text())); };
