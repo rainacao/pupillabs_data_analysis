@@ -144,7 +144,7 @@ td.memo { max-width: 120px; overflow: hidden; text-overflow: ellipsis; color: va
     <div class="panel">
       <h2><span>Settings</span></h2>
       <div class="settings">
-        <span>Labels</span><input type="text" id="labelSet" title="Comma-separated; keys 1-9 in this order">
+        <span>Labels</span><span style="display:flex;gap:6px"><input type="text" id="labelSet" title="Comma-separated; keys 1-9 in this order"><button id="bLabelReset" type="button" title="Back to the study codes">Reset</button></span>
         <span>Chart onset at</span><span><input type="number" id="chartAt" step="0.001"> s of video</span>
         <span>Large movement</span><span><input type="number" id="moveThr" step="5" min="0"> world px of gaze path</span>
       </div>
@@ -175,7 +175,7 @@ const S = {
   videoName: null, fix: [], gaze: null, prov: null,
   chartAt: null, chartAtSource: "", sel: -1,
   labels: {}, notes: {},
-  labelSet: ["line end", "on annotation", "pen tip", "chart", "text / question", "other"],
+  labelSet: [],
   moveThr: 100,
 };
 
@@ -187,7 +187,10 @@ const store = {
 function keyFor() { return "fixstep:" + (S.videoName || "none"); }
 function saveLabels() { store.set(keyFor(), { labels: S.labels, notes: S.notes }); }
 function loadLabels() { const d = store.get(keyFor(), {}); S.labels = d.labels || {}; S.notes = d.notes || {}; }
-S.labelSet = store.get("fixstep:labelSet", S.labelSet);
+// the study's coding scheme; the storage key is versioned so an older saved label list does not override it
+const DEFAULT_LABELS = ["DATA", "TASK", "Y_AXIS", "X_AXIS", "TITLE", "TOOLBAR", "ANN", "ANN_SUPPORT"];
+const LABELSET_KEY = "fixstep:labelSet:v2";
+S.labelSet = store.get(LABELSET_KEY, [...DEFAULT_LABELS]);
 S.moveThr = store.get("fixstep:moveThr", S.moveThr);
 
 // ---------- CSV ----------
@@ -555,7 +558,7 @@ function importLabels(rows) {
   let n = 0;
   rows.forEach(r => { if (r.label) { S.labels[String(r.id)] = r.label; n++; } const m = r.memo ?? r.note; if (m) S.notes[String(r.id)] = m;
     if (r.label && !S.labelSet.includes(r.label)) S.labelSet.push(r.label); });
-  store.set("fixstep:labelSet", S.labelSet); saveLabels(); renderLabelButtons(); table(); update();
+  store.set(LABELSET_KEY, S.labelSet); saveLabels(); renderLabelButtons(); table(); update();
   alert(`Imported ${n} labels.`);
 }
 
@@ -577,7 +580,8 @@ $("bSeqCopy").onclick = copySequence;
 $("bExport").onclick = exportLabels;
 $("bImport").onclick = () => $("importFile").click();
 $("importFile").onchange = async e => { const f = e.target.files[0]; if (f) importLabels(parseCSV(await f.text())); };
-$("labelSet").onchange = e => { S.labelSet = e.target.value.split(",").map(s => s.trim()).filter(Boolean); store.set("fixstep:labelSet", S.labelSet); renderLabelButtons(); table(); update(); };
+$("labelSet").onchange = e => { S.labelSet = e.target.value.split(",").map(s => s.trim()).filter(Boolean); store.set(LABELSET_KEY, S.labelSet); renderLabelButtons(); table(); update(); };
+$("bLabelReset").onclick = () => { S.labelSet = [...DEFAULT_LABELS]; store.set(LABELSET_KEY, S.labelSet); renderLabelButtons(); table(); update(); };
 $("moveThr").value = S.moveThr;
 $("moveThr").onchange = e => { S.moveThr = +e.target.value; store.set("fixstep:moveThr", S.moveThr); table(); update(); };
 $("chartAt").onchange = e => { S.manualAt = +e.target.value; build(); };

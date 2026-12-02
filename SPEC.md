@@ -936,7 +936,7 @@ All shifts are measured from the data. Only the parameters behind the measuremen
 - Video time of chart onset = chart onset − video window start, from the provenance; without it, estimated from the
   first gaze sample, or set by hand. A jump lands on the first 60 fps frame at or after the fixation's start.
 - ← → fixation, Shift+← → one frame, space play/pause, G plays from the previous fixation through this one, 1–9 label
-  (editable label set, optional auto-advance, off by default), 0 clear, U next unlabelled, M memo (multi-line, saved
+  (editable label set; default = the study codes DATA, TASK, Y_AXIS, X_AXIS, TITLE, TOOLBAR, ANN, ANN_SUPPORT, with a Reset button; optional auto-advance, off by default), 0 clear, U next unlabelled, M memo (multi-line, saved
   as typed to the fixation selected when the box got focus; focusing it pauses the video; Esc leaves, Ctrl/⌘+Enter
   goes to the next fixation). The fixation table scrolls inside its own box, never the page. Two timelines: whole video and
   10 s around the cursor with gaze speed.
