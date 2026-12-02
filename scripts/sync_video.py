@@ -3,8 +3,9 @@
     uv run python scripts/sync_video.py recordings/p1 area trends
     uv run python scripts/sync_video.py recordings/p1 stackarea value-absolute --pad 2
 
-Writes `<participant>/videos/<pid>_<block>-<task>_sync.mp4` (60 fps, Pupil-time grid), covering
-the task's fixation cross through the end of the chart, plus `--pad` seconds each side.
+Writes `<participant>/videos/<pid>_<block>-<task>_sync.mp4` (60 fps, Pupil-time grid; `--out-dir` picks
+another folder under the participant), covering the task's fixation cross through the end of the chart, plus
+`--pad` seconds each side. `scripts/render_sync_videos.sh` renders every task of a participant.
 
 Layout:
 - Top left: world camera, with the gaze samples of each frame (green) and their mean (red ring),
@@ -12,19 +13,25 @@ Layout:
   Gaze is Pupil Capture's recorded gaze by default (`--gaze player` for Pupil Player's post-hoc
   mapping). Both are corrected for the offset measured at the Pupil Capture validations,
   interpolated in time (see `pupil_analysis.gaze`); `--no-gaze-correction` turns that off.
+  With `<pid>_drift_offsets.csv` (from `scripts/screen_mapping.py`), the recorded gaze is also corrected per task
+  by the offset measured at the task's fixation cross (`pupil_analysis.drift`), as on the screen panel.
   Fixations come from the newest Pupil Player export (`exports/*/fixations.csv`). They were detected
-  on Player's gaze, so their positions are corrected with Player-gaze offsets.
+  on Player's gaze, so their positions are corrected with Player-gaze offsets (not the cross drift).
 - Top right: the tablet screen recording, with gaze mapped onto it through the bezel AprilTags
   (`<pid>_gaze_screen.csv` from `scripts/screen_mapping.py`; drawn for the default recorded, corrected gaze).
   Each output frame shows the gaze samples of the world frame shown on the left.
-- Middle strip: time from chart onset, current slide, pen up/down (annotation strokes), and each
-  eye's % change from its fixation-cross baseline plus their mean.
+  With `<pid>_aois.csv` (from `scripts/aoi_dwell.py`), the chart's AOIs are outlined while the panel shows the
+  chart, and the AOI being looked at is filled.
+- Middle strip: time from chart onset, current slide, pen up/down (annotation strokes), the
+  multiple-choice option once chosen (highlighted for 1 s after the click), each eye's % change
+  from its fixation-cross baseline plus their mean, and the gazed AOI.
 - Bottom: the same pupil trace as `<pid>_pupil_dilation.png` (2D diameter, 50 ms bins, mean of
-  eyes smoothed 250 ms), with stroke bands and a moving cursor.
+  eyes smoothed 250 ms), with stroke bands, a dashed purple line where an option was chosen, and a
+  moving cursor. Under it, with AOIs, a band of the gazed AOI per 50 ms bin over the chart slide.
 
 Sync: everything is placed on Pupil time.
 - World frames, gaze and pupil data are already in Pupil time.
-- Stroke and slide times come from `<pid>_event_timeline.csv`.
+- Stroke, answer-selection and slide times come from `<pid>_event_timeline.csv`.
 - The screen recording is placed using the offset in `<pid>_sync_check.csv`, then delayed by the
   measured world-camera lag (`world_video` offset, ~98 ms on p1). This makes both video panels
   change slides on the same frame. The pupil trace and stroke indicator are not shifted, so they
@@ -56,6 +63,8 @@ import numpy as np
 import pandas as pd
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 
+from pupil_analysis.aoi import AOI_COLORS_HEX, aois_from_frame, binned_aoi, color_bgr, draw_aois, group
+from pupil_analysis.drift import apply_offsets
 from pupil_analysis.gaze import correct_gaze, validation_offsets
 from pupil_analysis.io import load_frame_lookup, load_gaze
 from pupil_analysis.provenance import write_record
@@ -66,8 +75,12 @@ FPS = 60
 GAZE_MIN_CONFIDENCE = 0.6  # drawn gaze (load_gaze's default)
 BIN_S, PEAK_SMOOTH_S = 0.05, 0.25  # same as task_pupil_dilation.py
 TOP_H = 720  # height of the two video panels
-STRIP_H = 110
+STRIP_H = 150
 PLOT_H = 340
+AOI_BAND_H = 110  # extra plot height for the AOI band, when there is one
+# Labels in the AOI band legend (the band shows option groups and the rest as in pupil_analysis.aoi).
+AOI_LEGEND = ["question", "option", "next", "toolbar", "title", "y_axis", "plot", "x_axis", "legend",
+              "chart_other", "other", "off_screen"]  # fmt: skip
 BLACK_LEVEL = 16  # a screen-recording row is letterbox if no pixel in it exceeds this in any sampled frame
 EYE_LABEL = {0: "eye0 (right)", 1: "eye1 (left)"}
 COLORS_BGR = {0: (180, 119, 31), 1: (14, 127, 255), "mean": (0, 0, 0)}  # matplotlib C0, C1, black
@@ -94,17 +107,27 @@ def screen_content_size(video: Path, samples: int = 5) -> tuple[int, int]:
     return w, int(np.flatnonzero(row_max > BLACK_LEVEL)[-1]) + 1
 
 
-def screen_frames(video: Path, start_s: float, n: int, size: tuple[int, int], content: tuple[int, int]) -> np.ndarray:
-    """`n` frames of the screen recording at 60 fps from `start_s`, cropped to `content`, resized to `size`."""
-    w, h = size
-    vf = f"fps={FPS},crop={content[0]}:{content[1]}:0:0,scale={w}:{h}"
-    cmd = ["ffmpeg", "-v", "error", "-ss", f"{max(start_s, 0):.4f}", "-i", str(video), "-an", "-vf", vf]
-    cmd += ["-frames:v", str(n), "-pix_fmt", "bgr24", "-f", "rawvideo", "-"]
-    raw = subprocess.run(cmd, capture_output=True, check=True).stdout
-    frames = np.frombuffer(raw, np.uint8).reshape(-1, h, w, 3)
-    if len(frames) < n:  # past the end of the recording: pad with black
-        frames = np.concatenate([frames, np.zeros((n - len(frames), h, w, 3), np.uint8)])
-    return frames
+class ScreenFrames:
+    """Screen-recording frames at 60 fps from `start_s`, cropped to `content`, resized to `size`, streamed from
+    ffmpeg one at a time (`next()`; black past the end of the recording). Holds one frame in memory."""
+
+    def __init__(self, video: Path, start_s: float, n: int, size: tuple[int, int], content: tuple[int, int]):
+        self.w, self.h = size
+        vf = f"fps={FPS},crop={content[0]}:{content[1]}:0:0,scale={self.w}:{self.h}"
+        cmd = ["ffmpeg", "-v", "error", "-ss", f"{max(start_s, 0):.4f}", "-i", str(video), "-an", "-vf", vf]
+        cmd += ["-frames:v", str(n), "-pix_fmt", "bgr24", "-f", "rawvideo", "-"]
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+
+    def next(self) -> np.ndarray:
+        assert self.proc.stdout is not None
+        buf = self.proc.stdout.read(self.w * self.h * 3)
+        if len(buf) < self.w * self.h * 3:
+            return np.zeros((self.h, self.w, 3), np.uint8)
+        return np.frombuffer(buf, np.uint8).reshape(self.h, self.w, 3).copy()
+
+    def close(self) -> None:
+        self.proc.kill()
+        self.proc.wait()
 
 
 def draw_screen_gaze(img, xs: np.ndarray, ys: np.ndarray) -> None:
@@ -114,22 +137,34 @@ def draw_screen_gaze(img, xs: np.ndarray, ys: np.ndarray) -> None:
     cv2.circle(img, (int(xs.mean()), int(ys.mean())), 14, (0, 0, 255), 2)
 
 
-def world_frames(rec: Path, frame_idx: np.ndarray) -> dict[int, np.ndarray]:
-    """The world-video frames with Player index in `frame_idx`, read sequentially (seeking is unreliable)."""
-    video_frame = load_frame_lookup(rec).video_frame.to_numpy()
-    wanted = {int(video_frame[i]): int(i) for i in np.unique(frame_idx) if video_frame[i] >= 0}
-    out = {}
-    cap = cv2.VideoCapture(str(rec / "world.mp4"))
-    try:
-        for v in range(max(wanted) + 1):
-            ok = cap.grab()
-            if not ok:
-                break
-            if v in wanted:
-                out[wanted[v]] = cap.retrieve()[1]
-    finally:
-        cap.release()
-    return out
+class WorldFrames:
+    """World-video frames by Player index, read sequentially (seeking is unreliable). `get` must be called with
+    non-decreasing indices; only the latest frame is kept in memory."""
+
+    def __init__(self, rec: Path):
+        self.video_frame = load_frame_lookup(rec).video_frame.to_numpy()
+        self.cap = cv2.VideoCapture(str(rec / "world.mp4"))
+        self.v = -1  # last video frame grabbed
+        self.key: int | None = None
+        self.frame: np.ndarray | None = None
+
+    def get(self, idx: int) -> np.ndarray | None:
+        if idx == self.key:
+            return self.frame
+        target = int(self.video_frame[idx])
+        self.key, self.frame = idx, None
+        if target < 0 or target < self.v:
+            return None
+        while self.v < target:
+            if not self.cap.grab():
+                return None
+            self.v += 1
+        ok, img = self.cap.retrieve()
+        self.frame = img if ok else None
+        return self.frame
+
+    def close(self) -> None:
+        self.cap.release()
 
 
 def pupil_series(pupil: pd.DataFrame, row: pd.Series) -> pd.DataFrame:
@@ -145,10 +180,44 @@ def pupil_series(pupil: pd.DataFrame, row: pd.Series) -> pd.DataFrame:
     return pd.concat(parts)
 
 
-def plot_panel(series, strokes, row, t_range, width):
-    """Static pupil plot as a BGR image, plus a function mapping s-from-onset to pixel x."""
+def correctness(is_correct) -> str:
+    """'correct' / 'wrong' / '' from a timeline is_correct value (bool, or 'True'/'False' read from CSV)."""
+    return {"True": "correct", "False": "wrong"}.get(str(is_correct), "")
+
+
+def aoi_band(ax, bins: pd.Series, bin_s: float) -> None:
+    """Gazed AOI over time as coloured runs; `bins` index = s from chart onset. No-gaze bins stay blank."""
+    labels = bins.to_numpy()
+    t = bins.index.to_numpy()
+    starts = np.flatnonzero(np.r_[True, labels[1:] != labels[:-1]])
+    ends = np.r_[starts[1:], len(labels)]
+    for s, e in zip(starts, ends):
+        if labels[s] in ("no_gaze", "unmapped"):
+            continue
+        ax.axvspan(t[s], t[e - 1] + bin_s, color=AOI_COLORS_HEX[group(labels[s])], lw=0)
+    present = {group(x) for x in labels}
+    handles = [plt.Rectangle((0, 0), 1, 1, color=AOI_COLORS_HEX[n]) for n in AOI_LEGEND if n in present]
+    names = [n.replace("_", " ") for n in AOI_LEGEND if n in present]
+    leg = ax.legend(handles, names, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=len(names), fontsize=8,
+              frameon=False, handlelength=1.2)  # fmt: skip
+    leg.set_in_layout(False)  # sits in the gap above the band (hspace); keep it out of tight_layout
+    ax.set_yticks([])
+    ax.set_ylabel("gaze\nAOI", rotation=0, ha="right", va="center", fontsize=9)
+
+
+def plot_panel(series, strokes, picks, row, t_range, width, aoi_bins: pd.Series | None = None):
+    """Static pupil plot as a BGR image, plus a function mapping s-from-onset to pixel x.
+
+    With `aoi_bins` (gazed AOI per 50 ms bin, s from onset), an AOI band is drawn under the trace on the same x axis.
+    """
     dpi = 100
-    fig, ax = plt.subplots(figsize=(width / dpi, PLOT_H / dpi), dpi=dpi)
+    height = PLOT_H + (AOI_BAND_H if aoi_bins is not None else 0)
+    if aoi_bins is not None:
+        fig, (ax, band) = plt.subplots(2, 1, figsize=(width / dpi, height / dpi), dpi=dpi, sharex=True,
+                                       gridspec_kw={"height_ratios": [5, 1]})  # fmt: skip
+    else:
+        fig, ax = plt.subplots(figsize=(width / dpi, height / dpi), dpi=dpi)
+        band = None
     for s in strokes.itertuples():
         ax.axvspan(s.start_pupil_s - row.task_start, s.end_pupil_s - row.task_start, color="C2", alpha=0.3, lw=0)
     ax.plot(series.index, series[0], color="C0", lw=0.8, alpha=0.6, label=EYE_LABEL[0])
@@ -156,17 +225,37 @@ def plot_panel(series, strokes, row, t_range, width):
     ax.plot(series.index, series["mean"], color="k", lw=1.6, label="mean of eyes")
     ax.axvline(0, color="k", lw=0.8)
     ax.axhline(0, color="grey", lw=0.5)
-    ax.hlines(row.mean_change_pct, 0, row.task_duration_s, color="C3", label="task mean")
+    skip = getattr(row, "task_from", row.task_start) - row.task_start
+    for a, b in ((row.baseline_start, getattr(row, "baseline_from", row.baseline_start)), (row.task_start,
+                 row.task_start + skip)):  # fmt: skip
+        if b > a:
+            ax.axvspan(a - row.task_start, b - row.task_start, color="0.5", alpha=0.18, lw=0)
+    ax.hlines(row.mean_change_pct, skip, row.task_duration_s, color="C3", label="task mean")
     ax.plot(row.peak_time_s, row.peak_dilation_pct, "v", color="C3", label="peak")
+    for n, p in enumerate(picks.itertuples()):
+        x = p.start_pupil_s - row.task_start
+        ax.axvline(x, color="C4", lw=1.3, ls="--", label="option chosen" if n == 0 else None)
+        label = f"{p.answer} ({correctness(p.is_correct)})".replace("$", r"\$")
+        ax.text(x, 0.97, label, transform=ax.get_xaxis_transform(), rotation=90, ha="right", va="top",
+                fontsize=8, color="C4")  # fmt: skip
     ax.set_xlim(*t_range)
-    ax.set_xlabel("s from chart onset (negative = fixation cross)")
     ax.set_ylabel("% change from baseline")
     ax.legend(loc="lower left", fontsize=8, ncol=5, framealpha=0.8)
-    fig.tight_layout()
+    if band is not None and aoi_bins is not None:
+        aoi_band(band, aoi_bins, BIN_S)
+        band.axvline(0, color="k", lw=0.8)
+    (band if band is not None else ax).set_xlabel("s from chart onset (negative = fixation cross)")
+    if band is None:
+        fig.tight_layout()
+    else:  # tight_layout does not handle the shared-x pair; margins in px, as the single plot gets
+        h = fig.get_figheight() * dpi
+        fig.subplots_adjust(left=75 / width, right=1 - 15 / width, top=1 - 10 / h, bottom=50 / h, hspace=0.45)
     canvas = FigureCanvasAgg(fig)
     canvas.draw()
     img = cv2.cvtColor(np.asarray(canvas.buffer_rgba()), cv2.COLOR_RGBA2BGR)
-    y_top, y_bot = (img.shape[0] - ax.transData.transform([(0, y) for y in ax.get_ylim()])[:, 1]).astype(int)[::-1]
+    bottom_ax = band if band is not None else ax  # the cursor spans the trace and the AOI band
+    y_top = int(img.shape[0] - ax.transData.transform((0, ax.get_ylim()[1]))[1])
+    y_bot = int(img.shape[0] - bottom_ax.transData.transform((0, bottom_ax.get_ylim()[0]))[1])
 
     def to_x(t: float) -> int:
         return round(ax.transData.transform((t, 0))[0])
@@ -256,10 +345,21 @@ def main() -> None:
     ap.add_argument("--pad", type=float, default=1.0, help="seconds before the cross and after the chart")
     ap.add_argument("--gaze", choices=["recorded", "player"], default="recorded", help="gaze source to draw")
     ap.add_argument("--no-gaze-correction", action="store_true", help="draw gaze without the validation offset")
-    ap.add_argument("--min-confidence", type=float, default=DEFAULT_MIN_CONFIDENCE,
-                    help=f"pupil confidence floor for the trace (default {DEFAULT_MIN_CONFIDENCE})")
-    ap.add_argument("--gaze-min-confidence", type=float, default=GAZE_MIN_CONFIDENCE,
-                    help=f"confidence floor for drawn gaze (default {GAZE_MIN_CONFIDENCE})")
+    ap.add_argument(
+        "--min-confidence",
+        type=float,
+        default=DEFAULT_MIN_CONFIDENCE,
+        help=f"pupil confidence floor for the trace (default {DEFAULT_MIN_CONFIDENCE})",
+    )
+    ap.add_argument(
+        "--gaze-min-confidence",
+        type=float,
+        default=GAZE_MIN_CONFIDENCE,
+        help=f"confidence floor for drawn gaze (default {GAZE_MIN_CONFIDENCE})",
+    )
+    ap.add_argument(
+        "--out-dir", default="videos", help="output folder, relative to the participant folder (default videos)"
+    )
     args = ap.parse_args()
     gaze_conf: float = args.gaze_min_confidence
     dil_suffix = confidence_suffix(args.min_confidence)
@@ -280,6 +380,10 @@ def main() -> None:
         (timeline.event == "annotation_stroke") & (timeline.block == args.block) & (timeline.task == args.task)
     ]
 
+    picks = timeline[
+        (timeline.event == "answer_select") & (timeline.block == args.block) & (timeline.task == args.task)
+    ]
+
     t_start, t_end = row.baseline_start - args.pad, row.task_end + args.pad
     T = np.arange(t_start, t_end, 1 / FPS)  # output frame times, Pupil s
     rel = T - row.task_start
@@ -297,10 +401,23 @@ def main() -> None:
             print(f"{name} gaze offset at validations (dx, dy px; +y = up): {px}")
         gaze = correct_gaze(gaze, offsets[args.gaze])
         fixations = correct_gaze(fixations, offsets["player"])  # detected on Player's gaze
+    # per-task fixation-cross drift (screen_mapping.py; measured on the recorded gaze), as on the screen panel
+    drift_path = pdir / f"{pid}_drift_offsets.csv"
+    drift_on = args.gaze == "recorded" and not args.no_gaze_correction and drift_path.exists()
+    if drift_on:
+        drift = pd.read_csv(drift_path)
+        d = drift[(drift.block == args.block) & (drift.task == args.task)]
+        applied = bool(len(d)) and bool(d.applied.iloc[0]) if "applied" in d else bool(len(d)) and d.dx.notna().all()
+        if len(d) and d.dx.notna().all():
+            print(f"cross drift: {d.dx_px.iloc[0]:+.0f}, {d.dy_px.iloc[0]:+.0f} world px (+y = up); "
+                  + (d.reason.iloc[0] if "reason" in d else "applied"))  # fmt: skip
+        gaze = apply_offsets(gaze, drift)
+        drift_on = applied
     gaze_note = f"{args.gaze} gaze" + ("" if args.no_gaze_correction else ", offset-corrected")
+    gaze_note += " + cross drift" if drift_on else ""
     by_frame = {f: (g.x.to_numpy(), g.y.to_numpy()) for f, g in gaze[gaze.frame.isin(w_idx)].groupby("frame")}
-    print(f"reading {len(np.unique(w_idx))} world frames ...")
-    world = world_frames(rec, w_idx)
+    print(f"streaming {len(np.unique(w_idx))} world frames ...")
+    world = WorldFrames(rec)
 
     screen_video = pdir / f"{pid}_screen.mov"
     content_wh = screen_content_size(screen_video)
@@ -310,35 +427,58 @@ def main() -> None:
     # gaze on the screen panel: mapped by screen_mapping.py (recorded gaze, offset-corrected)
     screen_gaze_path = pdir / f"{pid}_gaze_screen.csv"
     screen_by_frame: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    sg_all = pd.DataFrame()
     if args.gaze == "recorded" and not args.no_gaze_correction and screen_gaze_path.exists():
-        sg = pd.read_csv(screen_gaze_path)
+        sg = sg_all = pd.read_csv(screen_gaze_path, dtype={"tags": str})  # tag ids or "content-..."
         if sg.confidence.min() > gaze_conf + 0.01:
-            print(f"warning: {screen_gaze_path.name} only has gaze with confidence >= {sg.confidence.min():.2f}; "
-                  f"rerun screen_mapping.py --min-confidence {gaze_conf}")
+            print(
+                f"warning: {screen_gaze_path.name} only has gaze with confidence >= {sg.confidence.min():.2f}; "
+                f"rerun screen_mapping.py --min-confidence {gaze_conf}"
+            )
         sg = sg[sg.confidence >= gaze_conf].dropna(subset=["sx"])
         sg = sg[sg.frame.isin(w_idx)]
         screen_by_frame = {int(f): (g.sx.to_numpy() * screen_scale, g.sy.to_numpy() * screen_scale)
                            for f, g in sg.groupby("frame")}  # fmt: skip
     else:
         print(f"no gaze on the screen panel (needs {screen_gaze_path.name} and recorded, corrected gaze)")
-    print("reading screen recording ...")
-    screen = screen_frames(screen_video, t_start - world_lag + screen_off, len(T), (screen_w, TOP_H), content_wh)
+    # AOIs of this chart (scripts/aoi_dwell.py) and the gazed AOI per 50 ms bin over the chart slide
+    aois_path = pdir / f"{pid}_aois.csv"
+    aois, aoi_bins = [], None
+    if screen_by_frame and aois_path.exists():
+        a = pd.read_csv(aois_path)
+        aois = aois_from_frame(a[(a.block == args.block) & (a.task == args.task)])
+    if aois:
+        aoi_gaze = sg_all[sg_all.confidence >= gaze_conf]
+        aoi_bins = binned_aoi(aoi_gaze, row.task_start, row.task_end, BIN_S, aois, content_wh)
+        print("gaze dwell: " + ", ".join(f"{k} {v:.0%}" for k, v in
+                                         aoi_bins.map(group).value_counts(normalize=True).head(5).items()))  # fmt: skip
+    else:
+        print(f"no AOIs (needs {aois_path.name} from aoi_dwell.py and gaze on the screen panel)")
+    print("streaming the screen recording ...")
+    screen = ScreenFrames(screen_video, t_start - world_lag + screen_off, len(T), (screen_w, TOP_H), content_wh)
 
     width = 1280 + screen_w
     pupil = load_pupil_diameter(rec, min_confidence=args.min_confidence, measure="2d")
     series = pupil_series(pupil, row)
-    plot_img, to_x, (y_top, y_bot) = plot_panel(series, strokes, row, (rel[0], rel[-1]), width)
-    plot_img = cv2.resize(plot_img, (width, PLOT_H))
+    plot_img, to_x, (y_top, y_bot) = plot_panel(series, strokes, picks, row, (rel[0], rel[-1]), width, aoi_bins)
+    plot_h = PLOT_H + (AOI_BAND_H if aoi_bins is not None else 0)
+    plot_img = cv2.resize(plot_img, (width, plot_h))  # no-op unless matplotlib rounded the figure size
+    frame_h = TOP_H + STRIP_H + plot_h
+    aoi_t = aoi_bins.index.to_numpy() if aoi_bins is not None else np.array([])
 
-    out_dir = pdir / "videos"
-    out_dir.mkdir(exist_ok=True)
+    out_dir = pdir / args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"{pid}_{args.block}-{args.task}_sync{video_suffix}.mp4"
-    writer = cv2.VideoWriter(str(out), cv2.VideoWriter.fourcc(*"avc1"), FPS, (width, TOP_H + STRIP_H + PLOT_H))
+    writer = cv2.VideoWriter(str(out), cv2.VideoWriter.fourcc(*"avc1"), FPS, (width, frame_h))
     series_t = series.index.to_numpy()
     try:
         for i, (t, r) in enumerate(zip(T, rel)):
-            frame = np.full((TOP_H + STRIP_H + PLOT_H, width, 3), 255, np.uint8)
-            wf = world.get(int(w_idx[i]))
+            frame = np.full((frame_h, width, 3), 255, np.uint8)
+            # gazed AOI: the 50 ms bin at r (chart slide only)
+            cur_aoi = None
+            if aoi_bins is not None and 0 <= r < aoi_t[-1] + BIN_S:
+                cur_aoi = aoi_bins.iloc[min(int(r // BIN_S), len(aoi_bins) - 1)]
+            wf = world.get(int(w_idx[i]))  # w_idx does not decrease
             wf = wf.copy() if wf is not None else np.full((720, 1280, 3), 128, np.uint8)
             if int(w_idx[i]) in by_frame:
                 draw_gaze(wf, *by_frame[int(w_idx[i])])
@@ -349,13 +489,15 @@ def main() -> None:
                 put(wf, f"#{f.id}", (c[0] + 38, c[1] - 20), 0.7, (0, 230, 255))
             draw_fixation_list(wf, fixations, t, row.task_start)
             frame[:TOP_H, :1280] = wf
-            sf = screen[i].copy()
+            sf = screen.next()
+            # AOI boxes while the screen panel (delayed by the world lag) shows this chart
+            if aois and row.task_start <= t - world_lag < row.task_end:
+                draw_aois(sf, aois, screen_scale, highlight=cur_aoi, labels=True)
             if int(w_idx[i]) in screen_by_frame:
                 draw_screen_gaze(sf, *screen_by_frame[int(w_idx[i])])
             frame[:TOP_H, 1280:] = sf
             boxed_label(frame, f"world camera + {gaze_note}  (frame {w_idx[i]})", (12, 30))
-            boxed_label(frame, "screen recording" + (" + mapped gaze" if screen_by_frame else ""),
-                        (1292, TOP_H - 16))
+            boxed_label(frame, "screen recording" + (" + mapped gaze" if screen_by_frame else ""), (1292, TOP_H - 16))
 
             # status strip
             y0 = TOP_H
@@ -367,6 +509,17 @@ def main() -> None:
                 put(frame, f"PEN DOWN - stroke {int(active.stroke_n.iloc[0])}", (1172, y0 + 42), 0.9, (0, 0, 220))
             else:
                 put(frame, f"pen up ({len(strokes)} stroke(s) in this task)", (1150, y0 + 42), 0.7, (120, 120, 120))
+            chosen = picks[picks.start_pupil_s <= t]
+            if len(chosen):
+                c = chosen.iloc[-1]
+                fresh = t - c.start_pupil_s < 1.0
+                txt = (
+                    f"OPTION CHOSEN: {c.answer} ({correctness(c.is_correct)})"
+                    if fresh
+                    else f"chosen at {c.start_pupil_s - row.task_start:+.2f} s: {c.answer} ({correctness(c.is_correct)})"
+                )
+                put(frame, txt, (1640, y0 + 42), 0.8 if fresh else 0.7, (189, 103, 148) if fresh else (120, 120, 120),
+                    2)  # fmt: skip
             k = np.searchsorted(series_t, r) - 1
             vals = series.iloc[k] if 0 <= k < len(series) and abs(series_t[k] - r) <= BIN_S else None
             x = 16
@@ -377,6 +530,18 @@ def main() -> None:
                 x += 330
             put(frame, "pupil diameter vs fixation-cross baseline (2D, 50 ms bins; mean smoothed 250 ms)",
                 (1010, y0 + 88), 0.55, (90, 90, 90), 1)  # fmt: skip
+            if aois:
+                if cur_aoi is None:
+                    put(frame, "gaze AOI: -- (chart slide only)", (16, y0 + 134), 0.8, (120, 120, 120))
+                else:
+                    tag = " (chosen option)" if any(a.name == cur_aoi and a.chosen for a in aois) else ""
+                    txt = f"gaze AOI: {cur_aoi.replace('_', ' ')}{tag}"
+                    known = cur_aoi not in ("no_gaze", "unmapped")
+                    if known:
+                        cv2.rectangle(frame, (16, y0 + 114), (40, y0 + 138), color_bgr(cur_aoi), -1)
+                    put(frame, txt, (52 if known else 16, y0 + 134), 0.8, (0, 0, 0) if known else (120, 120, 120))
+                put(frame, "gazed AOI per 50 ms bin: most common AOI of the mapped gaze samples", (1010, y0 + 134),
+                    0.55, (90, 90, 90), 1)  # fmt: skip
 
             # plot + cursor
             frame[TOP_H + STRIP_H :] = plot_img
@@ -385,6 +550,8 @@ def main() -> None:
             writer.write(frame)
     finally:
         writer.release()
+        world.close()
+        screen.close()
     print(f"wrote {out} ({len(T)} frames, {len(T) / FPS:.1f} s)")
 
     sync_params_path = pdir / f"{pid}_sync_params.json"
@@ -424,7 +591,7 @@ def main() -> None:
             "not_shifted": [
                 "world frames, gaze and pupil samples: native Pupil timestamps",
                 (
-                    "pupil trace, stroke bands and PEN DOWN indicator: event-timeline times (reVISit clock "
+                    "pupil trace, stroke bands, PEN DOWN indicator and option-chosen marker: event-timeline times (reVISit clock "
                     "converted to Pupil time), not delayed by the world-camera lag, so they match the "
                     "dilation plots and CSV"
                 ),
@@ -438,6 +605,10 @@ def main() -> None:
                 "screen_content_px": content_wh,
                 "screen_content_how": f"automatic: last row brighter than {BLACK_LEVEL} in 5 sampled frames",
                 "screen_gaze": str(screen_gaze_path) if screen_by_frame else None,
+                "aois": {"source": str(aois_path), "bin_s": BIN_S,
+                         "bin_label": "most common AOI of the bin's mapped gaze samples (confidence >= gaze floor)",
+                         "boxes_shown": "while the delayed screen panel shows the chart slide",
+                         "gazed_aoi_time": "gaze (Pupil) time, not delayed"} if aois else None,
                 "eye_labels": EYE_LABEL,
             },
             "sync_params": sync_params,

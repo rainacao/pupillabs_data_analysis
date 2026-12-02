@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
+import msgpack
 import numpy as np
 import pandas as pd
 
@@ -94,15 +95,24 @@ def load_pupil_diameter(
 
 
 def eye_image_size(rec_dir: str | Path, eye: int) -> int:
-    """Larger side, in px, of the eye camera's image (from `eye<eye>.mp4`)."""
+    """Larger side, in px, of the eye camera's image (from `eye<eye>.mp4`).
+
+    Without the video (e.g. a pupil-only data share), the resolution stored in `eye<eye>.intrinsics` is used.
+    """
     cap = cv2.VideoCapture(str(Path(rec_dir) / f"eye{eye}.mp4"))
     try:
         size = max(cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     finally:
         cap.release()
-    if size <= 0:
-        raise FileNotFoundError(f"cannot read the image size of {rec_dir}/eye{eye}.mp4")
-    return int(size)
+    if size > 0:
+        return int(size)
+    intrinsics = Path(rec_dir) / f"eye{eye}.intrinsics"
+    if intrinsics.exists():
+        cams = msgpack.unpackb(intrinsics.read_bytes(), raw=False)
+        res = [v["resolution"] for k, v in cams.items() if isinstance(v, dict) and "resolution" in v]
+        if len(res) == 1:
+            return int(max(res[0]))
+    raise FileNotFoundError(f"cannot read the image size of {rec_dir}/eye{eye}.mp4 or eye{eye}.intrinsics")
 
 
 def load_blinks(rec_dir: str | Path) -> pd.DataFrame:
@@ -228,7 +238,10 @@ def window_dilation(
     """Baseline-corrected pupil change per task, with baseline and task windows given in Pupil time.
 
     `windows` needs `baseline_start`, `baseline_end`, `task_start`, `task_end` (Pupil s); other
-    columns are carried through. `col` is the diameter column (`diameter_mm` or `diameter_px`);
+    columns are carried through. Optional `baseline_from` / `task_from` move the start of the window that
+    is averaged (to leave out the pupil's adjustment to a brightness change at the slide onset); the
+    baseline then covers [baseline_from, baseline_end) and the task mean and peak [task_from, task_end),
+    with `peak_time_s` still measured from `task_start`. `col` is the diameter column (`diameter_mm` or `diameter_px`);
     its suffix names the unit in the output columns, and `prefix` is put in front of every
     output column except the carried-through ones.
 
@@ -238,19 +251,25 @@ def window_dilation(
     % change is the mean of the per-eye % changes, so eyes measured on different scales weigh
     equally.
 
-    Peak dilation: the task window is cut into `bin_s` bins (median per eye). Each bin's
-    per-eye % change is averaged over the eyes, smoothed with a centered `peak_smooth_s`
-    rolling mean, and the maximum is taken (`peak_dilation_pct`). `peak_dilation_<unit>` is
-    the eye-averaged change in the same smoothed bin, and `peak_time_s` is seconds from task
-    onset to that bin's centre. `task_coverage` is the fraction of bins with data from at
-    least one eye.
+    Peak dilation: the task window is cut into `bin_s` bins (median per eye). In each bin, each eye's
+    size minus its own baseline is averaged over the eyes that have data (one eye alone where only
+    one has data), smoothed with a centered `peak_smooth_s` rolling mean, and the maximum is taken:
+    - `peak_dilation_<unit>`: peak pupil size minus the rest (baseline) average, in `unit`; its bin
+      centre is `peak_<unit>_time_s`, s from task onset. This is the study's pupil dilation measure
+      (SPEC.md, "Pupil dilation measure").
+    - `peak_dilation_pct`: the same with each eye's change as % of its baseline; its time is
+      `peak_time_s`. The two peaks fall in the same bin in 64 of 65 tasks (p2-p6, 2026-11-27).
+    Subtracting each eye's own baseline before averaging equals subtracting the eye-averaged baseline from
+    the eye-averaged size while both eyes have data, and keeps the eyes' different sizes from making a
+    step when one eye drops out. `task_coverage` is the fraction of bins with data from at least one eye.
     """
     unit = col.rsplit("_", 1)[-1]
     smooth = max(1, round(peak_smooth_s / bin_s))
     rows = []
     for w in windows.to_dict("records"):
-        base = pupil[(pupil.timestamp >= w["baseline_start"]) & (pupil.timestamp < w["baseline_end"])]
-        task = pupil[(pupil.timestamp >= w["task_start"]) & (pupil.timestamp < w["task_end"])]
+        b0, t0 = w.get("baseline_from", w["baseline_start"]), w.get("task_from", w["task_start"])
+        base = pupil[(pupil.timestamp >= b0) & (pupil.timestamp < w["baseline_end"])]
+        task = pupil[(pupil.timestamp >= t0) & (pupil.timestamp < w["task_end"])]
         b = base.groupby("eye")[col].mean().reindex([0, 1])
         m = task.groupby("eye")[col].mean().reindex([0, 1])
         nb, nt = base.groupby("eye").size(), task.groupby("eye").size()
@@ -266,18 +285,21 @@ def window_dilation(
         out[f"mean_change_{unit}"] = change.mean()
         out["mean_change_pct"] = pct.mean()
 
-        trace = binned_trace(pupil, w["task_start"], w["task_end"], bin_s, col).reindex(columns=[0, 1])
+        trace = binned_trace(pupil, t0, w["task_end"], bin_s, col).reindex(columns=[0, 1])
         d_unit = trace.sub(b, axis=1).mean(axis=1).rolling(smooth, center=True, min_periods=1).mean()
         d_pct = (
             (100 * trace.sub(b, axis=1).div(b, axis=1)).mean(axis=1).rolling(smooth, center=True, min_periods=1).mean()
         )
+        to_onset = bin_s / 2 + (t0 - w["task_start"])
         if d_pct.notna().any():
-            at = d_pct.idxmax()
+            at, at_unit = d_pct.idxmax(), d_unit.idxmax()
             out["peak_dilation_pct"] = d_pct[at]
-            out[f"peak_dilation_{unit}"] = d_unit[at]
-            out["peak_time_s"] = float(at) + bin_s / 2
+            out["peak_time_s"] = float(at) + to_onset
+            out[f"peak_dilation_{unit}"] = d_unit[at_unit]
+            out[f"peak_{unit}_time_s"] = float(at_unit) + to_onset
         else:
-            out["peak_dilation_pct"] = out[f"peak_dilation_{unit}"] = out["peak_time_s"] = np.nan
+            for k in ("peak_dilation_pct", "peak_time_s", f"peak_dilation_{unit}", f"peak_{unit}_time_s"):
+                out[k] = np.nan
         out["task_coverage"] = trace.notna().any(axis=1).mean()
         rows.append(dict(w) | {prefix + k: v for k, v in out.items()})
     return pd.DataFrame(rows)

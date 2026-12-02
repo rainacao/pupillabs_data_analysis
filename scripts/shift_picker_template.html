@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gaze Shift Picker</title>
+<style>
+:root {
+  --bg: #f6f5f2; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6a66; --line: #dcdad4;
+  --accent: #2f6fd6; --before: #8a8a8a; --during: #e8590c; --after: #1c7ed6; --ink: rgba(214, 40, 40, 0.55);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #171716; --panel: #22221f; --text: #ecebe6; --muted: #a4a39d; --line: #3a3934;
+    --accent: #6ea0f0; --before: #9a9a9a; --during: #ff7a2e; --after: #4dabf7; --ink: rgba(255, 90, 90, 0.6);
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #171716; --panel: #22221f; --text: #ecebe6; --muted: #a4a39d; --line: #3a3934;
+  --accent: #6ea0f0; --before: #9a9a9a; --during: #ff7a2e; --after: #4dabf7; --ink: rgba(255, 90, 90, 0.6);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { padding: 18px 16px 8px; max-width: 1400px; margin: 0 auto; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+.sub { color: var(--muted); margin: 0; max-width: 900px; }
+.tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.tabs button, .presets button { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer; }
+.tabs button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.controls { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line); }
+.controls-inner { max-width: 1400px; margin: 0 auto; padding: 10px 16px; display: grid; grid-template-columns: minmax(260px, 1fr) minmax(260px, 1fr) minmax(280px, 1.2fr); gap: 10px 24px; align-items: center; }
+.axis { display: grid; grid-template-columns: 74px 1fr 76px; gap: 8px; align-items: center; }
+.axis label { font-weight: 600; }
+.axis input[type=number] { width: 76px; font: inherit; padding: 3px 6px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 4px; }
+input[type=range] { width: 100%; accent-color: var(--accent); }
+.presets { display: flex; gap: 6px; flex-wrap: wrap; }
+.presets button { padding: 3px 9px; font-size: 13px; }
+.readout { font-variant-numeric: tabular-nums; }
+.readout b { font-size: 18px; }
+.cmd { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; }
+.cmd code { flex: 1; overflow-x: auto; white-space: nowrap; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 5px 8px; font-size: 13px; }
+.cmd button { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 4px; padding: 5px 10px; cursor: pointer; font: inherit; }
+.opts { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+main { max-width: 1400px; margin: 0 auto; padding: 14px 16px 40px; display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; align-items: start; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.card canvas { display: block; width: 100%; height: auto; }
+.cap { padding: 8px 10px; font-size: 13px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.cap .muted { color: var(--muted); }
+.note { max-width: 1400px; margin: 0 auto; padding: 0 16px 30px; color: var(--muted); font-size: 13px; }
+@media (max-width: 860px) { .controls-inner { grid-template-columns: 1fr; } .controls { position: static; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Gaze Shift Picker</h1>
+  <p class="sub">Move the gaze until it sits where you expect during each annotation stroke. The shift is in world-camera px, the units of <code>--shift</code>; it is subtracted from the gaze (+x moves the gaze left, +y moves it down). The distance is from each pen-down gaze sample to the nearest ink of its stroke, in screen-recording px.</p>
+  <div class="tabs" id="tabs"></div>
+</header>
+<div class="controls">
+  <div class="controls-inner">
+    <div class="axis"><label for="dx">DX</label><input type="range" id="dx" min="-250" max="250" step="1"><input type="number" id="dxn" step="1"></div>
+    <div class="axis"><label for="dy">DY</label><input type="range" id="dy" min="-250" max="250" step="1"><input type="number" id="dyn" step="1"></div>
+    <div class="readout" id="readout"></div>
+    <div class="presets" id="presets"></div>
+    <div class="opts">
+      <label><input type="checkbox" id="showInk" checked> highlight detected ink</label>
+      <label><input type="checkbox" id="showBA" checked> show gaze before / after the stroke</label>
+    </div>
+    <div class="legend">
+      <span><span class="dot" style="background:var(--before)"></span>before pen-down</span>
+      <span><span class="dot" style="background:var(--during)"></span>pen down</span>
+      <span><span class="dot" style="background:var(--after)"></span>after pen-up</span>
+      <span>ring = mean while pen down</span>
+    </div>
+    <div class="cmd"><code id="cmd"></code><button id="copy">Copy</button></div>
+  </div>
+</div>
+<main id="grid"></main>
+<p class="note" id="note"></p>
+<script>
+const DATA = __DATA__;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let cur = 0;
+const shifts = {};
+function load() { try { return JSON.parse(localStorage.getItem("shiftPicker") || "{}"); } catch (e) { return {}; } }
+function save() { try { localStorage.setItem("shiftPicker", JSON.stringify(shifts)); } catch (e) {} }
+Object.assign(shifts, load());
+DATA.tasks.forEach(t => { if (!shifts[t.id]) shifts[t.id] = [t.fit[0], t.fit[1]]; });
+
+const imgs = DATA.tasks.map(t => t.strokes.map(s => { const im = new Image(); im.src = "data:image/jpeg;base64," + s.img; return im; }));
+
+function moved(g, dx, dy) { return [g[0] - g[2] * dx - g[4] * dy, g[1] - g[3] * dx - g[5] * dy]; }
+function nearest(p, ink) {
+  let b = Infinity;
+  for (const q of ink) { const d = (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2; if (d < b) b = d; }
+  return Math.sqrt(b);
+}
+function median(a) { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; }
+
+function tabs() {
+  const el = document.getElementById("tabs"); el.innerHTML = "";
+  DATA.tasks.forEach((t, i) => {
+    const b = document.createElement("button"); b.textContent = t.label; b.setAttribute("aria-pressed", i === cur);
+    b.onclick = () => { cur = i; tabs(); build(); };
+    el.appendChild(b);
+  });
+}
+function presets() {
+  const t = DATA.tasks[cur], el = document.getElementById("presets"); el.innerHTML = "";
+  const list = [["fit to ink", [t.fit[0], t.fit[1]]], ...Object.entries(t.refs)];
+  for (const [name, v] of list) {
+    const b = document.createElement("button");
+    b.textContent = `${name} (${Math.round(v[0])}, ${Math.round(v[1])})`;
+    b.onclick = () => set(v[0], v[1]);
+    el.appendChild(b);
+  }
+}
+function build() {
+  const t = DATA.tasks[cur], grid = document.getElementById("grid"); grid.innerHTML = "";
+  t.strokes.forEach((s, k) => {
+    const card = document.createElement("div"); card.className = "card";
+    const c = document.createElement("canvas"); c.id = "c" + k;
+    const cap = document.createElement("div"); cap.className = "cap"; cap.id = "cap" + k;
+    card.append(c, cap); grid.appendChild(card);
+  });
+  document.getElementById("note").textContent =
+    `${t.strokes.length} strokes. 1 world px moves the gaze about ${t.j_med[0]} screen px (x) and ${t.j_med[1]} screen px (y) here. ` +
+    `Fit: the shift within ±${DATA.settings.fit_range} px (step ${DATA.settings.step}) with the smallest median distance over all strokes; ` +
+    `per-stroke fits show how consistent one shift can be. Gaze: recorded gaze, < 0.6 dropped, 100 ms median (version 2). ` +
+    `The ink is detected from the screen recording; the cursor's ring near the end of a line can be included.`;
+  presets();
+  const [dx, dy] = shifts[t.id]; set(dx, dy);
+}
+function set(dx, dy) {
+  dx = Math.round(dx); dy = Math.round(dy);
+  const t = DATA.tasks[cur]; shifts[t.id] = [dx, dy]; save();
+  for (const [a, b] of [["dx", dx], ["dy", dy]]) { document.getElementById(a).value = b; document.getElementById(a + "n").value = b; }
+  draw();
+}
+function draw() {
+  const t = DATA.tasks[cur], [dx, dy] = shifts[t.id];
+  const showInk = document.getElementById("showInk").checked, showBA = document.getElementById("showBA").checked;
+  const col = [css("--before"), css("--during"), css("--after")];
+  const all = [];
+  t.strokes.forEach((s, k) => {
+    const c = document.getElementById("c" + k), im = imgs[cur][k];
+    const paint = () => {
+      c.width = im.naturalWidth; c.height = im.naturalHeight;
+      const x = c.getContext("2d"); x.drawImage(im, 0, 0);
+      const [cx0, cy0, sc] = s.crop, P = p => [(p[0] - cx0) * sc, (p[1] - cy0) * sc];
+      if (showInk) { x.fillStyle = css("--ink"); for (const q of s.ink) { const [u, v] = P(q); x.fillRect(u - 1, v - 1, 2.5, 2.5); } }
+      const pts = s.g.map(g => [P(moved(g, dx, dy)), g[6]]);
+      const clamp = ([u, v]) => [Math.min(Math.max(u, 4), c.width - 4), Math.min(Math.max(v, 4), c.height - 4)];
+      x.lineWidth = 1;
+      for (const ph of showBA ? [0, 2, 1] : [1]) {
+        x.strokeStyle = col[ph]; x.globalAlpha = ph === 1 ? 0.9 : 0.55; x.beginPath();
+        pts.filter(p => p[1] === ph).forEach((p, i) => { const [u, v] = clamp(p[0]); i ? x.lineTo(u, v) : x.moveTo(u, v); });
+        x.stroke();
+        x.fillStyle = col[ph];
+        for (const p of pts.filter(p => p[1] === ph)) { const [u, v] = clamp(p[0]); x.beginPath(); x.arc(u, v, ph === 1 ? 3 : 2.2, 0, 7); x.fill(); }
+      }
+      x.globalAlpha = 1;
+      const dn = pts.filter(p => p[1] === 1);
+      if (dn.length) {
+        const m = clamp([dn.reduce((a, p) => a + p[0][0], 0) / dn.length, dn.reduce((a, p) => a + p[0][1], 0) / dn.length]);
+        x.lineWidth = 5; x.strokeStyle = "#fff"; x.beginPath(); x.arc(m[0], m[1], 13, 0, 7); x.stroke();
+        x.lineWidth = 2.5; x.strokeStyle = col[1]; x.beginPath(); x.arc(m[0], m[1], 13, 0, 7); x.stroke();
+      }
+    };
+    im.complete ? paint() : (im.onload = paint);
+    const d = s.g.filter(g => g[6] === 1).map(g => nearest(moved(g, dx, dy), s.ink));
+    all.push(...d);
+    const f = s.fit ? `own best (${s.fit[0]}, ${s.fit[1]}) → ${s.fit[2]} px` : "no pen-down gaze";
+    document.getElementById("cap" + k).innerHTML =
+      `<span><b>Stroke ${s.n}</b> <span class="muted">${s.t_rel >= 0 ? "+" : ""}${s.t_rel} s · ${s.dur} s${s.kept ? "" : " · erased later"}</span></span>` +
+      `<span>median ${isNaN(median(d)) ? "–" : median(d).toFixed(0)} px <span class="muted">· ${f}</span></span>`;
+  });
+  document.getElementById("readout").innerHTML =
+    `Median distance, pen-down gaze to ink: <b>${median(all).toFixed(0)} px</b> <span style="color:var(--muted)">(fit: ${t.fit[2]} px at ${t.fit[0]}, ${t.fit[1]})</span>`;
+  document.getElementById("cmd").textContent =
+    `PYTHONPATH=scripts uv run python scripts/render_gaze_variants.py ${t.pid} --tasks ${t.block}/${t.task} --shift ${dx} ${dy}`;
+}
+for (const a of ["dx", "dy"]) {
+  document.getElementById(a).oninput = () => set(+document.getElementById("dx").value, +document.getElementById("dy").value);
+  document.getElementById(a + "n").onchange = () => set(+document.getElementById("dxn").value, +document.getElementById("dyn").value);
+}
+document.getElementById("showInk").onchange = draw;
+document.getElementById("showBA").onchange = draw;
+document.getElementById("copy").onclick = () => { try { navigator.clipboard.writeText(document.getElementById("cmd").textContent); } catch (e) {} };
+tabs(); build();
+</script>
+</body>
+</html>

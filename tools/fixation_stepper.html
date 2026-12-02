@@ -1,0 +1,748 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fixation Stepper</title>
+<style>
+:root {
+  --bg: #f5f4f0; --panel: #ffffff; --text: #1c1c1a; --muted: #6a6964; --line: #dbd9d2; --soft: #eeece6;
+  --accent: #2f6fd6; --fix: #e0a800; --gap: #e8590c; --move: #d6336c; --cursor: #111111; --ann: #0f8a5f;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615; --panel: #21211e; --text: #ecebe5; --muted: #a3a29b; --line: #393832; --soft: #2b2b27;
+    --accent: #6ea0f0; --fix: #f2c230; --gap: #ff8a45; --move: #f06595; --cursor: #f4f4f0; --ann: #3ecf8e;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161615; --panel: #21211e; --text: #ecebe5; --muted: #a3a29b; --line: #393832; --soft: #2b2b27;
+  --accent: #6ea0f0; --fix: #f2c230; --gap: #ff8a45; --move: #f06595; --cursor: #f4f4f0; --ann: #3ecf8e;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { padding: 14px 16px 10px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+h1 { font-size: 20px; margin: 0; }
+.drop { flex: 1; min-width: 280px; border: 2px dashed var(--line); border-radius: 8px; padding: 8px 12px; color: var(--muted); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.drop.over { border-color: var(--accent); color: var(--accent); }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; font-size: 12px; background: var(--panel); }
+.chip.ok { border-color: var(--accent); }
+button, select, input[type=text], input[type=number] { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+button { cursor: pointer; }
+button:hover { border-color: var(--accent); }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 14px; padding: 12px 16px 30px; }
+@media (max-width: 1000px) { .layout { grid-template-columns: 1fr; } }
+video { width: 100%; background: #000; border-radius: 6px; display: block; max-height: 62vh; }
+.bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+.time { font-variant-numeric: tabular-nums; margin-left: auto; color: var(--muted); }
+canvas.tl { width: 100%; display: block; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; cursor: crosshair; margin-top: 6px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+.panel h2 { font-size: 15px; margin: 0 0 8px; display: flex; justify-content: space-between; gap: 8px; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-variant-numeric: tabular-nums; }
+.kv span:nth-child(odd) { color: var(--muted); }
+.flag { color: var(--move); font-weight: 600; }
+#traj { width: 100%; background: var(--soft); border-radius: 6px; margin-top: 8px; display: block; }
+.labels { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.labels button { display: flex; gap: 6px; align-items: center; }
+.labels button.on { color: #fff; border-color: transparent; }
+.labels kbd { font-size: 11px; opacity: .75; }
+#note { width: 100%; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; resize: vertical; margin-top: 4px; }
+.small { font-size: 12px; color: var(--muted); }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 600; }
+tr.sel td { background: var(--soft); font-weight: 600; }
+tr { cursor: pointer; }
+.tablewrap { max-height: 340px; overflow: auto; position: relative; }
+td.memo { max-width: 120px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: 0; }
+.settings { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; }
+.settings input[type=text] { width: 100%; }
+.settings input[type=number] { width: 110px; }
+.keys { columns: 2; font-size: 12px; color: var(--muted); margin: 0; padding-left: 16px; }
+.mx td, .mx th { text-align: center; padding: 3px 4px; }
+.mx th.row { text-align: left; }
+.mx td.z { color: var(--muted); }
+.seq { display: flex; flex-wrap: wrap; gap: 4px 2px; align-items: center; max-height: 260px; overflow: auto; font-size: 12.5px; }
+.seq .run { border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; cursor: pointer; white-space: nowrap; }
+.seq .run.sel { border-color: var(--text); font-weight: 600; }
+.seq .arr { color: var(--muted); }
+.pen { color: var(--ann); font-weight: 700; }
+.stats { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 6px; font-variant-numeric: tabular-nums; }
+.empty { padding: 40px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Fixation Stepper</h1>
+  <label class="drop" id="drop">
+    <span>Drop or <u>choose</u> a rendered video (.mp4) with its <b>_fixations.csv</b>, and optionally its <b>_gaze.csv</b>, <b>.provenance.json</b> and the participant's <b>_event_timeline.csv</b> (annotation strokes). Files stay on this computer.</span>
+    <input type="file" id="files" multiple hidden accept=".mp4,.mov,.webm,.csv,.json">
+  </label>
+  <div class="chips" id="chips"></div>
+</header>
+
+<div class="layout">
+  <section>
+    <video id="video" playsinline></video>
+    <div class="empty" id="empty">Load a video and its fixations to start.</div>
+    <div class="bar">
+      <button id="bPrev" title="Previous fixation (←)">◀ Fixation</button>
+      <button id="bGap" title="Play from the previous fixation into this one (G)">Play movement</button>
+      <button id="bPlay" title="Play / pause (space)">Play</button>
+      <button id="bNext" title="Next fixation (→)">Fixation ▶</button>
+      <button id="bUnl" title="Next unlabelled fixation (U)">Next unlabelled</button>
+      <select id="speed" title="Playback speed"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option></select>
+      <span class="time" id="time">–</span>
+    </div>
+    <canvas class="tl" id="overview" height="70"></canvas>
+    <canvas class="tl" id="detail" height="120"></canvas>
+    <p class="small">Top: the whole video. Bottom: 10 s around the cursor, with gaze speed (pink) when a gaze CSV is loaded. Click or drag on either to scrub. Fixation bars take their label's colour; orange gaps mark large eye movement between fixations; the green band under them marks pen strokes (faint: erased later).</p>
+  </section>
+
+  <aside>
+    <div class="panel">
+      <h2><span id="fTitle">No fixation</span><span class="small" id="fWhere"></span></h2>
+      <div class="kv" id="fInfo"></div>
+      <canvas id="traj" height="190"></canvas>
+      <div class="small">Gaze path from the previous fixation (grey) to this one (yellow), world-camera px. Orange: samples between the two fixations.</div>
+      <div class="labels" id="labelBtns"></div>
+      <label class="small" for="note">Memo for this fixation <span id="memoSaved"></span></label>
+      <textarea id="note" rows="3" placeholder="M to write · saved as you type · Ctrl/⌘+Enter: next fixation · Esc: back to the keys"></textarea>
+      <label class="small"><input type="checkbox" id="advance"> go to the next fixation after labelling</label>
+    </div>
+
+    <div class="panel">
+      <h2><span>Fixations</span><span class="small" id="count"></span></h2>
+      <div class="bar" style="margin-top:0">
+        <select id="filter"><option value="all">all</option><option value="unl">unlabelled</option><option value="move">large movement before</option><option value="chart">during the chart</option></select>
+        <button id="bExport">Export labels</button>
+        <label><button id="bImport" type="button">Import</button><input type="file" id="importFile" hidden accept=".csv"></label>
+      </div>
+      <div class="tablewrap"><table><thead><tr><th>#</th><th>start</th><th>ms</th><th>move</th><th>label</th><th>memo</th></tr></thead><tbody id="rows"></tbody></table></div>
+    </div>
+
+    <div class="panel">
+      <h2><span>Label summary</span><label class="small"><input type="checkbox" id="sumChart" checked> chart only</label></h2>
+      <div id="summary"></div>
+      <p class="small">Per label: fixation count and total fixation time; the bar is the share of the labelled time.</p>
+      <div class="bar"><button id="bSumCsv" type="button">Export summary CSV</button></div>
+    </div>
+
+    <div class="panel">
+      <h2><span>Drawing / annotation</span><span class="small" id="annCount"></span></h2>
+      <div id="ann"><p class="small">Load the participant's <b>_event_timeline.csv</b> to see the pen strokes.</p></div>
+      <p class="small">A fixation counts as during drawing if it overlaps a pen stroke (pen-down to pen-up, erased strokes included),
+        widened by the margin in Settings. "% of drawing": share of the fixations during drawing; "% of label": share of that label's fixations.
+        Same fixations as the summary ("chart only"). ✎ marks fixations and runs during drawing.</p>
+    </div>
+
+    <div class="panel">
+      <h2><span>Transitions</span><label class="small"><input type="checkbox" id="trSkip"> skip unlabelled</label></h2>
+      <div style="overflow-x:auto"><div id="trans"></div></div>
+      <div class="bar"><button id="bTrCsv" type="button">Export matrix CSV</button></div>
+      <p class="small">Row = label of a fixation, column = label of the next one; cell = count, shaded by the row share (hover for %).
+        Uses the same fixations as the summary ("chart only"). Skip unlabelled: drop unlabelled fixations first, so their neighbours count as a transition.</p>
+    </div>
+
+    <div class="panel">
+      <h2><span>Sequence</span><span class="small" id="seqCount"></span></h2>
+      <div class="seq" id="seq"></div>
+      <p class="small">Labels in time order with repeats merged (×n fixations, total fixation time). Click a run to jump to its first fixation.</p>
+      <div class="bar"><button id="bSeqCopy" type="button">Copy sequence</button></div>
+    </div>
+
+    <div class="panel">
+      <h2><span>Settings</span></h2>
+      <div class="settings">
+        <span>Labels</span><span style="display:flex;gap:6px"><input type="text" id="labelSet" title="Comma-separated; keys 1-9 in this order"><button id="bLabelReset" type="button" title="Back to the study codes">Reset</button></span>
+        <span>Chart onset at</span><span><input type="number" id="chartAt" step="0.001"> s of video</span>
+        <span>Drawing margin</span><span><input type="number" id="annPad" step="0.05" min="0"> s around each stroke</span>
+        <span>Large movement</span><span><input type="number" id="moveThr" step="5" min="0"> world px of gaze path</span>
+      </div>
+      <p class="small" id="timingNote"></p>
+      <ul class="keys">
+        <li>← → fixation</li><li>Shift+← → one frame</li><li>space play / pause</li><li>G play movement</li>
+        <li>1–9 label</li><li>0 clear label</li><li>U next unlabelled</li><li>M memo (Esc to leave)</li>
+      </ul>
+    </div>
+  </aside>
+</div>
+
+<script>
+"use strict";
+// 20 distinct label colours (Tableau 20): the 10 strong hues first, then their light partners; greys last so they
+// are not confused with "unlabelled". Labels past the 20th wrap around.
+const PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#bcbd22", "#17becf", "#393b79",
+  "#aec7e8", "#ffbb78", "#98df8a", "#ff9896", "#c5b0d5", "#c49c94", "#f7b6d2", "#dbdb8d", "#9edae5", "#7f7f7f"];
+const colIdx = k => PALETTE[k % PALETTE.length];
+const inkOn = hex => { const v = parseInt(hex.slice(1), 16), r = v >> 16, g = (v >> 8) & 255, b = v & 255;
+  return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? "#1c1c1a" : "#fff"; };  // readable text on a label colour
+const FPS = 60, W = 1280, H = 720;
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const video = $("video");
+
+const S = {
+  videoName: null, fix: [], gaze: null, prov: null,
+  chartAt: null, chartAtSource: "", sel: -1,
+  labels: {}, notes: {},
+  labelSet: [],
+  moveThr: 100, tlRows: null, strokes: [], annPad: 0,
+};
+
+// ---------- persistence (per video file) ----------
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+};
+function keyFor() { return "fixstep:" + (S.videoName || "none"); }
+function saveLabels() { store.set(keyFor(), { labels: S.labels, notes: S.notes }); }
+function loadLabels() { const d = store.get(keyFor(), {}); S.labels = d.labels || {}; S.notes = d.notes || {}; }
+// the study's coding scheme; the storage key is versioned so an older saved label list does not override it
+const DEFAULT_LABELS = ["DATA", "TASK", "Y_AXIS", "X_AXIS", "TITLE", "TOOLBAR", "ANN", "ANN_SUPPORT"];
+const LABELSET_KEY = "fixstep:labelSet:v2";
+S.labelSet = store.get(LABELSET_KEY, [...DEFAULT_LABELS]);
+S.moveThr = store.get("fixstep:moveThr", S.moveThr);
+S.annPad = store.get("fixstep:annPad", S.annPad);
+
+// ---------- CSV ----------
+function parseCSV(text) {
+  const rows = []; let row = [], f = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(f); f = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(f); rows.push(row); row = []; f = ""; }
+    else f += c;
+  }
+  if (f.length || row.length) { row.push(f); rows.push(row); }
+  const head = rows.shift().map(h => h.trim());
+  return rows.filter(r => r.length > 1 || r[0]).map(r => Object.fromEntries(head.map((h, i) => [h, r[i]])));
+}
+const num = v => (v === undefined || v === "" ? NaN : +v);
+function csvCell(v) { const s = String(v ?? ""); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+
+// ---------- loading ----------
+async function handleFiles(files) {
+  // video first: loading it restores the saved labels, which would otherwise overwrite a labels CSV in the same batch
+  const isVideo = f => /\.(mp4|mov|webm|m4v)$/i.test(f.name);
+  files = [...files].sort((a, b) => isVideo(b) - isVideo(a));
+  const labelRows = [];
+  for (const f of files) {
+    const n = f.name.toLowerCase();
+    if (/\.(mp4|mov|webm|m4v)$/.test(n)) {
+      if (video.src) URL.revokeObjectURL(video.src);
+      video.src = URL.createObjectURL(f); S.videoName = f.name; loadLabels();
+    } else if (n.endsWith(".json")) {
+      try { S.prov = JSON.parse(await f.text()); S.provName = f.name; } catch (e) { alert("Could not read " + f.name); }
+    } else if (n.endsWith(".csv")) {
+      const rows = parseCSV(await f.text()), cols = Object.keys(rows[0] || {});
+      if (cols.includes("event") && cols.includes("start_pupil_s")) { S.tlRows = rows; S.tlName = f.name; }
+      else if (cols.includes("label") && cols.includes("id")) { labelRows.push(...rows); } // exported labels also have start_s, duration_ms
+      else if (cols.includes("duration_ms") && cols.includes("start_s")) { S.fixRows = rows; S.fixName = f.name; }
+      else if (cols.includes("timestamp") && cols.includes("x")) { S.gazeRows = rows; S.gazeName = f.name; }
+      else alert(f.name + ": not a fixations, gaze, labels or event-timeline CSV I know");
+    }
+  }
+  build();
+  if (labelRows.length) importLabels(labelRows);
+}
+
+function build() {
+  // chart onset in video seconds: provenance > fixations (start_pupil_s) + gaze start > manual
+  let at = null, src = "";
+  const p = S.prov;
+  if (p && p.window && p.task) {
+    const c0 = p.task.chart_pupil_s ? p.task.chart_pupil_s[0] : p.task.chart_onset_pupil_s;
+    at = c0 - p.window.start_pupil_s; src = "from the provenance file";
+  } else if (S.fixRows && S.fixRows[0] && "start_pupil_s" in S.fixRows[0] && S.gazeRows) {
+    const r = S.fixRows[0], c0 = num(r.start_pupil_s) - num(r.start_s);
+    at = c0 - num(S.gazeRows[0].timestamp); src = "estimated from the first gaze sample (approximate; load the .provenance.json to be exact)";
+  }
+  if (S.manualAt !== undefined) { at = S.manualAt; src = "set by hand"; }
+  if (at === null) { at = 0; src = "unknown: load the .provenance.json, or set it by hand"; }
+  S.chartAt = at; S.chartAtSource = src;
+  $("chartAt").value = at.toFixed(3);
+  $("timingNote").textContent = "Chart onset in the video: " + src + ".";
+
+  const winStart = p && p.window ? p.window.start_pupil_s : (S.fixRows && S.fixRows[0] && "start_pupil_s" in S.fixRows[0]
+    ? num(S.fixRows[0].start_pupil_s) - num(S.fixRows[0].start_s) - at : null);
+  S.fix = (S.fixRows || []).map(r => ({
+    id: String(r.id), s: num(r.start_s), e: num(r.end_s), ms: num(r.duration_ms), x: num(r.x), y: num(r.y),
+    inChart: String(r.in_chart) === "True",
+  })).filter(f => isFinite(f.s)).sort((a, b) => a.s - b.s);
+  S.fix.forEach(f => { f.vs = f.s + at; f.ve = f.e + at; });
+
+  S.gaze = null;
+  if (S.gazeRows && winStart !== null) {
+    const g = S.gazeRows.map(r => ({ t: num(r.timestamp) - winStart, x: num(r.x), y: num(r.y), c: num(r.confidence) }))
+      .filter(v => isFinite(v.t) && isFinite(v.x));
+    g.sort((a, b) => a.t - b.t);
+    for (let i = 1; i < g.length; i++) {
+      const dt = g[i].t - g[i - 1].t;
+      g[i].v = dt > 0 && dt < 0.1 ? Math.hypot((g[i].x - g[i - 1].x) * W, (g[i].y - g[i - 1].y) * H) / dt : NaN;
+    }
+    S.gaze = g;
+  }
+  // movement from the previous fixation
+  S.fix.forEach((f, i) => {
+    const prev = S.fix[i - 1];
+    f.gap = prev ? f.s - prev.e : NaN;
+    f.disp = prev ? Math.hypot((f.x - prev.x) * W, (f.y - prev.y) * H) : NaN;
+    f.path = NaN; f.nGap = 0;
+    if (prev && S.gaze) {
+      const seg = S.gaze.filter(v => v.t >= prev.ve && v.t <= f.vs);
+      let L = 0; for (let k = 1; k < seg.length; k++) L += Math.hypot((seg[k].x - seg[k - 1].x) * W, (seg[k].y - seg[k - 1].y) * H);
+      f.path = L; f.nGap = seg.length;
+    }
+  });
+  buildStrokes();
+  chips(); renderLabelButtons(); table();
+  const ready = video.src && S.fix.length;
+  $("empty").style.display = video.src ? "none" : "block";
+  if (ready && S.sel < 0) select(0, true); else update();
+}
+
+// pen strokes of this video's task from the event timeline, in video seconds (via the chart onset)
+function taskOf() {
+  const p = S.prov;
+  if (p && p.task && p.task.block) return [p.task.block, p.task.task];
+  const m = /^p\d+_([a-z]+)-([a-z]+)_/i.exec(S.videoName || S.fixName || "");
+  return m ? [m[1].toLowerCase(), m[2].toLowerCase()] : [null, null];
+}
+function buildStrokes() {
+  S.strokes = []; S.strokeNote = "";
+  if (!S.tlRows) return;
+  const [block, task] = taskOf();
+  if (!block) { S.strokeNote = "task unknown: load the .provenance.json"; return; }
+  const mine = S.tlRows.filter(r => r.block === block && r.task === task);
+  const chart = mine.find(r => r.event === "graph");
+  if (!chart) { S.strokeNote = `no chart for ${block}-${task} in the timeline`; return; }
+  const c0 = num(chart.start_pupil_s);
+  S.strokes = mine.filter(r => r.event === "annotation_stroke").map(r => ({
+    n: num(r.stroke_n), kept: String(r.kept) === "True", vs: num(r.start_pupil_s) - c0 + S.chartAt, ve: num(r.end_pupil_s) - c0 + S.chartAt,
+  })).filter(k => isFinite(k.vs)).sort((a, b) => a.vs - b.vs);
+}
+// index of the stroke a fixation overlaps (margin included), else -1
+function strokeOf(f) {
+  const m = S.annPad;
+  return S.strokes.findIndex(k => f.vs < k.ve + m && f.ve > k.vs - m);
+}
+function chips() {
+  const c = $("chips"); c.innerHTML = "";
+  const add = (name, ok, title) => { const s = document.createElement("span"); s.className = "chip" + (ok ? " ok" : ""); s.textContent = name; s.title = title || ""; c.appendChild(s); };
+  add(S.videoName ? "video ✓" : "video –", !!S.videoName, S.videoName);
+  add(S.fixRows ? `fixations ✓ ${S.fix.length}` : "fixations –", !!S.fixRows, S.fixName);
+  add(S.gazeRows ? (S.gaze ? `gaze ✓ ${S.gaze.length}` : "gaze (needs timing)") : "gaze –", !!S.gaze, S.gazeName);
+  add(S.prov ? "provenance ✓" : "provenance –", !!S.prov, S.provName);
+  add(S.tlRows ? (S.strokes.length ? `strokes ✓ ${S.strokes.length}` : `strokes: ${S.strokeNote || "none in this task"}`) : "strokes –", S.strokes.length > 0, S.tlName);
+}
+
+// ---------- selection & navigation ----------
+const isBig = f => (isFinite(f.path) ? f.path : f.disp) > S.moveThr;
+const label = f => S.labels[f.id];
+function fixAt(t) { // fixation containing t, else the last one started before t
+  let k = -1;
+  for (let i = 0; i < S.fix.length; i++) { if (S.fix[i].vs <= t + 1e-4) k = i; else break; }
+  return k;
+}
+function seek(t) { video.currentTime = Math.max(0, Math.min(t, (video.duration || t) - 1e-3)); }
+function select(i, doSeek) {
+  if (!S.fix.length) return;
+  S.sel = Math.max(0, Math.min(i, S.fix.length - 1));
+  if (doSeek) { video.pause(); seek(Math.ceil(S.fix[S.sel].vs * FPS - 1e-6) / FPS + 0.002); }  // first frame drawn with it
+  $("note").value = S.notes[S.fix[S.sel].id] || ""; $("memoSaved").textContent = "";
+  update(); scrollRow();
+}
+function step(d) { select((S.sel < 0 ? 0 : S.sel) + d, true); }
+function nextUnlabelled() {
+  for (let k = 1; k <= S.fix.length; k++) { const i = (S.sel + k) % S.fix.length; if (!label(S.fix[i])) return select(i, true); }
+}
+let stopAt = null;
+function playMovement() {
+  if (S.sel < 0) return;
+  const f = S.fix[S.sel], prev = S.fix[S.sel - 1];
+  seek(prev ? prev.vs : Math.max(0, f.vs - 0.5)); stopAt = f.ve; video.play();
+}
+function setLabel(i) {
+  if (S.sel < 0) return;
+  const f = S.fix[S.sel], name = S.labelSet[i];
+  if (i < 0 || label(f) === name) delete S.labels[f.id]; else S.labels[f.id] = name;
+  saveLabels(); table(); update();
+  if (i >= 0 && S.labels[f.id] && $("advance").checked) step(1);
+}
+
+// ---------- drawing ----------
+function update() {
+  const t = video.currentTime || 0;
+  $("time").textContent = video.duration ? `${(t - S.chartAt >= 0 ? "+" : "")}${(t - S.chartAt).toFixed(2)} s from chart onset · frame ${Math.round(t * FPS)} · ${t.toFixed(2)} / ${video.duration.toFixed(1)} s` : "–";
+  $("bPlay").textContent = video.paused ? "Play" : "Pause";
+  drawTimeline($("overview"), 0, video.duration || (S.fix.length ? S.fix[S.fix.length - 1].ve + 1 : 1), false);
+  drawTimeline($("detail"), t - 5, t + 5, true);
+  panel(t);
+}
+
+function sizeCanvas(c) {
+  // CSS height read once from the markup; the backing store is w*r × h*r (re-reading `height` after it was scaled
+  // by devicePixelRatio made the canvas double in height on every resize on retina screens)
+  if (!c.dataset.h) c.dataset.h = c.getAttribute("height");
+  const r = window.devicePixelRatio || 1, w = c.clientWidth, h = +c.dataset.h;
+  c.style.height = h + "px";
+  if (c.width !== Math.round(w * r) || c.height !== Math.round(h * r)) { c.width = Math.round(w * r); c.height = Math.round(h * r); }
+  const x = c.getContext("2d"); x.setTransform(r, 0, 0, r, 0, 0); return [x, w, h];
+}
+function drawTimeline(c, t0, t1, detail) {
+  const [x, w, h] = sizeCanvas(c); x.clearRect(0, 0, w, h);
+  const X = t => (t - t0) / (t1 - t0) * w;
+  const top = detail ? 8 : 6, fh = detail ? 34 : 26;
+  // chart onset
+  x.fillStyle = css("--soft"); x.fillRect(Math.max(0, X(S.chartAt)), 0, w, h);
+  // large movements in gaps
+  for (let i = 1; i < S.fix.length; i++) {
+    const f = S.fix[i];
+    if (isBig(f)) { x.fillStyle = css("--gap"); x.globalAlpha = .35; x.fillRect(X(S.fix[i - 1].ve), top, Math.max(1, X(f.vs) - X(S.fix[i - 1].ve)), fh); x.globalAlpha = 1; }
+  }
+  S.fix.forEach((f, i) => {
+    if (f.ve < t0 || f.vs > t1) return;
+    const l = label(f);
+    x.fillStyle = l ? labCol(l) : css("--muted");
+    x.globalAlpha = l ? 1 : .45;
+    x.fillRect(X(f.vs), top, Math.max(1.5, X(f.ve) - X(f.vs)), fh); x.globalAlpha = 1;
+    if (i === S.sel) { x.strokeStyle = css("--cursor"); x.lineWidth = 2; x.strokeRect(X(f.vs) - 1, top - 2, Math.max(3, X(f.ve) - X(f.vs)) + 2, fh + 4); }
+    if (detail && X(f.ve) - X(f.vs) > 18) { x.fillStyle = l ? "#fff" : css("--text"); x.font = "11px system-ui"; x.fillText("#" + f.id, X(f.vs) + 3, top + 13); }
+  });
+  // pen strokes
+  const ay = top + fh + 2;
+  S.strokes.forEach(k => {
+    if (k.ve < t0 || k.vs > t1) return;
+    x.fillStyle = css("--ann"); x.globalAlpha = k.kept ? 1 : .4;
+    x.fillRect(X(k.vs), ay, Math.max(2, X(k.ve) - X(k.vs)), 5); x.globalAlpha = 1;
+  });
+  if (detail && S.gaze) { // gaze speed
+    const seg = S.gaze.filter(v => v.t >= t0 && v.t <= t1 && isFinite(v.v));
+    const y0 = h - 6, span = h - top - fh - 16, vmax = 3000;
+    x.strokeStyle = css("--move"); x.lineWidth = 1.2; x.beginPath();
+    seg.forEach((v, k) => { const yy = y0 - Math.min(v.v / vmax, 1) * span; k ? x.lineTo(X(v.t), yy) : x.moveTo(X(v.t), yy); });
+    x.stroke();
+    x.fillStyle = css("--muted"); x.font = "10px system-ui"; x.fillText(`gaze speed (0–${vmax} world px/s)`, 4, top + fh + 18);
+  }
+  // ticks
+  x.fillStyle = css("--muted"); x.font = "10px system-ui";
+  const span = t1 - t0, stepS = span > 60 ? 10 : span > 20 ? 5 : 1;
+  for (let s = Math.ceil((t0 - S.chartAt) / stepS) * stepS; s <= t1 - S.chartAt; s += stepS) {
+    const xx = X(s + S.chartAt); x.fillRect(xx, h - 4, 1, 4); if (!detail) x.fillText((s > 0 ? "+" : "") + s + " s", xx + 2, h - 6);
+  }
+  // cursor
+  const ct = video.currentTime || 0; x.fillStyle = css("--cursor"); x.fillRect(X(ct) - 1, 0, 2, h);
+  if (!detail) { x.strokeStyle = css("--accent"); x.lineWidth = 1; x.strokeRect(X(ct - 5), 1, X(ct + 5) - X(ct - 5), h - 2); }
+}
+
+function panel(t) {
+  const i = S.sel, f = S.fix[i];
+  if (!f) { $("fTitle").textContent = "No fixation"; $("fInfo").innerHTML = ""; return; }
+  const now = fixAt(t), inside = now >= 0 && t <= S.fix[now].ve + 1e-3;
+  $("fTitle").textContent = `Fixation #${f.id}`;
+  $("fWhere").textContent = now === i && inside ? "playing now" : (now === i ? "cursor after it" : "");
+  const fmt = (v, d = 0) => isFinite(v) ? v.toFixed(d) : "–";
+  const big = isBig(f);
+  $("fInfo").innerHTML = [
+    ["start", `${f.s >= 0 ? "+" : ""}${f.s.toFixed(3)} s from chart onset`],
+    ["duration", `${fmt(f.ms)} ms`],
+    ["position", `(${fmt(f.x * W)}, ${fmt((1 - f.y) * H)}) world px`],
+    ["from previous", i ? `${fmt(f.gap * 1000)} ms gap, ${fmt(f.disp)} px apart` : "first fixation"],
+    ["gaze path", S.gaze ? (i ? `<span class="${big ? "flag" : ""}">${fmt(f.path)} px over ${f.nGap} samples${big ? " · large" : ""}</span>` : "–") : "load the gaze CSV"],
+    ["label", label(f) || "–"],
+    ["drawing", S.strokes.length ? (strokeOf(f) >= 0 ? (k => `<span class="pen">✎ stroke ${k.n}${k.kept ? "" : " (erased)"}</span>`)(S.strokes[strokeOf(f)]) : "no") : "load the event timeline"],
+  ].map(([a, b]) => `<span>${a}</span><span>${b}</span>`).join("");
+  drawTraj(f, S.fix[i - 1]);
+  document.querySelectorAll("#labelBtns button").forEach((b, k) => {
+    const on = label(f) === S.labelSet[k]; b.classList.toggle("on", on); b.style.background = on ? colIdx(k) : ""; b.style.color = on ? inkOn(colIdx(k)) : "";
+  });
+}
+
+function drawTraj(f, prev) {
+  const c = $("traj"), [x, w, h] = sizeCanvas(Object.assign(c, {})); x.clearRect(0, 0, w, h);
+  const pts = [];
+  const tA = prev ? prev.vs : f.vs - 0.3, tB = f.ve;
+  const seg = S.gaze ? S.gaze.filter(v => v.t >= tA && v.t <= tB) : [];
+  seg.forEach(v => pts.push([v.x * W, (1 - v.y) * H]));
+  const fp = [[f.x * W, (1 - f.y) * H]]; if (prev) fp.push([prev.x * W, (1 - prev.y) * H]);
+  const all = pts.concat(fp);
+  let x0 = Math.min(...all.map(p => p[0])), x1 = Math.max(...all.map(p => p[0])), y0 = Math.min(...all.map(p => p[1])), y1 = Math.max(...all.map(p => p[1]));
+  const pad = 30, sc = Math.min((w - 2 * pad) / Math.max(x1 - x0, 60), (h - 2 * pad) / Math.max(y1 - y0, 40));
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, P = p => [w / 2 + (p[0] - cx) * sc, h / 2 + (p[1] - cy) * sc];
+  // 50 px scale bar
+  x.fillStyle = css("--muted"); x.fillRect(8, h - 10, 50 * sc, 2); x.font = "10px system-ui"; x.fillText("50 px", 8, h - 14);
+  const col = v => !prev ? css("--muted") : v.t < prev.ve ? css("--muted") : v.t < f.vs ? css("--gap") : css("--fix");
+  x.lineWidth = 1;
+  for (let k = 1; k < seg.length; k++) {
+    const [a, b] = [P([seg[k - 1].x * W, (1 - seg[k - 1].y) * H]), P([seg[k].x * W, (1 - seg[k].y) * H])];
+    x.strokeStyle = col(seg[k]); x.beginPath(); x.moveTo(a[0], a[1]); x.lineTo(b[0], b[1]); x.stroke();
+  }
+  seg.forEach(v => { const [a, b] = P([v.x * W, (1 - v.y) * H]); x.fillStyle = col(v); x.beginPath(); x.arc(a, b, 1.8, 0, 7); x.fill(); });
+  if (prev) { const [a, b] = P(fp[1]); x.strokeStyle = css("--muted"); x.lineWidth = 2.5; x.beginPath(); x.arc(a, b, 9, 0, 7); x.stroke(); }
+  const [a, b] = P(fp[0]); x.strokeStyle = css("--fix"); x.lineWidth = 3; x.beginPath(); x.arc(a, b, 10, 0, 7); x.stroke();
+  if (!S.gaze) { x.fillStyle = css("--muted"); x.font = "12px system-ui"; x.fillText("Load the _gaze.csv to see the path", 12, 20); }
+}
+
+// ---------- table ----------
+function table() {
+  const tb = $("rows"), filt = $("filter").value; tb.innerHTML = "";
+  let n = 0;
+  S.fix.forEach((f, i) => {
+    if (filt === "unl" && label(f)) return;
+    if (filt === "move" && !isBig(f)) return;
+    if (filt === "chart" && !f.inChart) return;
+    n++;
+    const tr = document.createElement("tr"); tr.dataset.i = i; if (i === S.sel) tr.className = "sel";
+    const l = label(f);
+    const mv = isFinite(f.path) ? f.path : f.disp;
+    tr.innerHTML = `<td>${f.id}</td><td>${f.s.toFixed(2)}</td><td>${f.ms.toFixed(0)}</td>` +
+      `<td${isBig(f) ? ' class="flag"' : ""}>${isFinite(mv) ? mv.toFixed(0) : "–"}</td>` +
+      `<td>${l ? `<span class="swatch" style="background:${labCol(l)}"></span>${l}` : ""}${strokeOf(f) >= 0 ? ' <span class="pen" title="during drawing">✎</span>' : ""}</td>` +
+      `<td class="memo" title="${(S.notes[f.id] || "").replace(/"/g, "&quot;")}">${(S.notes[f.id] || "").replace(/</g, "&lt;")}</td>`;
+    tr.onclick = () => select(i, true);
+    tb.appendChild(tr);
+  });
+  const done = S.fix.filter(label).length;
+  $("count").textContent = `${done} / ${S.fix.length} labelled${filt !== "all" ? ` · ${n} shown` : ""}`;
+  summary();
+}
+function summary() {
+  const fs = sumFix();
+  const by = new Map();
+  fs.forEach(f => { const l = label(f) || ""; const a = by.get(l) || { n: 0, ms: 0 }; a.n++; a.ms += f.ms; by.set(l, a); });
+  const tot = [...by].filter(([l]) => l).reduce((s, [, a]) => s + a.ms, 0) || 1;
+  const order = [...S.labelSet, ...[...by.keys()].filter(l => l && !S.labelSet.includes(l)), ""];
+  $("summary").innerHTML = `<table><thead><tr><th>label</th><th>n</th><th>time</th><th style="width:40%">share</th></tr></thead><tbody>` +
+    order.filter(l => by.has(l)).map(l => {
+      const a = by.get(l), col = labCol(l);
+      const pct = l ? a.ms / tot * 100 : 0;
+      return `<tr><td><span class="swatch" style="background:${col}"></span>${l || "unlabelled"}</td><td>${a.n}</td>` +
+        `<td>${(a.ms / 1000).toFixed(2)} s</td><td>${l ? `<span style="display:inline-block;height:9px;width:${pct.toFixed(1)}%;background:${col};border-radius:2px"></span> ${pct.toFixed(0)}%` : ""}</td></tr>`;
+    }).join("") + "</tbody></table>";
+  transitions(); sequence(); annotation();
+}
+// fixations used by the summary, transitions and sequence; unlabelled → "" (shown as "unlabelled")
+function sumFix() { return $("sumChart").checked ? S.fix.filter(f => f.inChart) : S.fix; }
+const labCol = l => { const ci = S.labelSet.indexOf(l); return l ? colIdx(ci < 0 ? S.labelSet.length : ci) : css("--muted"); };
+const esc = v => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+function labelOrder(present) { return [...S.labelSet, ...[...present].filter(l => l && !S.labelSet.includes(l)), ""].filter(l => present.has(l)); }
+function transitions() {
+  let fs = sumFix().map(f => label(f) || "");
+  if ($("trSkip").checked) fs = fs.filter(Boolean);
+  const M = new Map(), present = new Set(fs);
+  for (let i = 1; i < fs.length; i++) { const k = fs[i - 1] + "\u0000" + fs[i]; M.set(k, (M.get(k) || 0) + 1); }
+  const ls = labelOrder(present), el = $("trans");
+  S.matrix = { ls, M };
+  if (fs.length < 2) { el.innerHTML = '<p class="small">Fewer than two fixations.</p>'; return; }
+  const name = l => l || "unlabelled", acc = css("--accent");
+  const head = ls.map((l, k) => `<th title="${esc(name(l))}"><span class="swatch" style="background:${labCol(l)};margin:0"></span>${k + 1}</th>`).join("");
+  const rows = ls.map((a, k) => {
+    const tot = ls.reduce((s, b) => s + (M.get(a + "\u0000" + b) || 0), 0);
+    const cells = ls.map(b => {
+      const n = M.get(a + "\u0000" + b) || 0, p = tot ? n / tot : 0;
+      return `<td class="${n ? "" : "z"}" style="${n ? `background:color-mix(in srgb, ${acc} ${(p * 70).toFixed(0)}%, transparent)` : ""}"` +
+        ` title="${esc(name(a))} → ${esc(name(b))}: ${n} (${(p * 100).toFixed(0)}% of ${tot} from ${esc(name(a))})">${n || "·"}</td>`;
+    }).join("");
+    return `<tr><th class="row"><span class="swatch" style="background:${labCol(a)}"></span>${k + 1} ${esc(name(a))}</th>${cells}<td class="z">${tot}</td></tr>`;
+  }).join("");
+  el.innerHTML = `<table class="mx"><thead><tr><th class="row">from \\ to</th>${head}<th>Σ</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+// per label: fixations, time, and overlap with drawing (also used by the summary export)
+function labelStats() {
+  const fs = sumFix(), by = new Map();
+  fs.forEach(f => {
+    const l = label(f) || "", a = by.get(l) || { n: 0, ms: 0, an: 0, ams: 0 }, pen = strokeOf(f) >= 0;
+    a.n++; a.ms += f.ms; if (pen) { a.an++; a.ams += f.ms; } by.set(l, a);
+  });
+  return { fs, by, ls: labelOrder(new Set(by.keys())) };
+}
+function annotation() {
+  const el = $("ann");
+  if (!S.tlRows) return;
+  if (!S.strokes.length) { $("annCount").textContent = ""; el.innerHTML = `<p class="small">No strokes: ${esc(S.strokeNote || "none in this task")}.</p>`; return; }
+  const { fs, by, ls } = labelStats();
+  const nPen = [...by.values()].reduce((s, a) => s + a.an, 0);
+  const drawS = S.strokes.reduce((s, k) => s + k.ve - k.vs, 0), erased = S.strokes.filter(k => !k.kept).length;
+  $("annCount").textContent = `${S.strokes.length} strokes`;
+  el.innerHTML = `<div class="stats"><span>${S.strokes.length} strokes${erased ? ` (${erased} erased)` : ""}</span><span>${drawS.toFixed(1)} s drawing</span>` +
+    `<span>${nPen} / ${fs.length} fixations during drawing</span></div>` +
+    `<table><thead><tr><th>label</th><th>during</th><th>% of drawing</th><th>% of label</th></tr></thead><tbody>` +
+    ls.map(l => { const a = by.get(l);
+      return `<tr><td><span class="swatch" style="background:${labCol(l)}"></span>${esc(l || "unlabelled")}</td><td>${a.an}</td>` +
+        `<td>${nPen ? (a.an / nPen * 100).toFixed(0) + "%" : "–"}</td><td>${(a.an / a.n * 100).toFixed(0)}%</td></tr>`; }).join("") +
+    "</tbody></table>" +
+    `<div class="seq" style="margin-top:8px">${S.strokes.map(k => `<span class="run" data-t="${k.vs}" title="${k.kept ? "kept" : "erased"} · ${(k.ve - k.vs).toFixed(2)} s">` +
+      `<span class="pen">✎</span> ${k.n} at ${(k.vs - S.chartAt >= 0 ? "+" : "")}${(k.vs - S.chartAt).toFixed(1)} s${k.kept ? "" : " (erased)"}</span>`).join("")}</div>`;
+  el.querySelectorAll(".run").forEach(e => { e.onclick = () => { video.pause(); seek(+e.dataset.t); const k = fixAt(+e.dataset.t); if (k >= 0) select(k, false); }; });
+}
+function download(name, lines) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.map(r => r.map(csvCell).join(",")).join("\n") + "\n"], { type: "text/csv" }));
+  a.download = (S.videoName || "fixations").replace(/\.[^.]+$/, "") + name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const scopeTag = () => $("sumChart").checked ? "_chart" : "_all";
+function exportSummary() {
+  const { fs, by, ls } = labelStats(), has = S.strokes.length > 0;
+  const lab = [...by].filter(([l]) => l).reduce((s, [, a]) => s + a.ms, 0) || 1, nPen = [...by.values()].reduce((s, a) => s + a.an, 0);
+  const head = ["label", "n_fixations", "time_s", "pct_of_labelled_time"].concat(has ? ["n_during_drawing", "time_during_drawing_s", "pct_of_drawing_fixations", "pct_of_label_fixations"] : []);
+  download(`_label_summary${scopeTag()}.csv`, [head].concat(ls.map(l => { const a = by.get(l);
+    return [l || "unlabelled", a.n, (a.ms / 1000).toFixed(3), l ? (a.ms / lab * 100).toFixed(1) : ""]
+      .concat(has ? [a.an, (a.ams / 1000).toFixed(3), nPen ? (a.an / nPen * 100).toFixed(1) : "", (a.an / a.n * 100).toFixed(1)] : []); }),
+    [["total", fs.length, (fs.reduce((s, f) => s + f.ms, 0) / 1000).toFixed(3), ""].concat(has ? [nPen, "", "", ""] : [])]));
+}
+function exportMatrix() {
+  if (!S.matrix) return;
+  const { ls, M } = S.matrix, name = l => l || "unlabelled";
+  download(`_transitions${scopeTag()}${$("trSkip").checked ? "_skipunl" : ""}.csv`, [["from \\ to", ...ls.map(name), "total"]].concat(
+    ls.map(a => { const r = ls.map(b => M.get(a + "\u0000" + b) || 0); return [name(a), ...r, r.reduce((s, v) => s + v, 0)]; })));
+}
+let RUNS = [];
+function sequence() {
+  RUNS = [];
+  sumFix().forEach(f => {
+    const l = label(f) || "", r = RUNS[RUNS.length - 1];
+    const pen = strokeOf(f) >= 0;
+    if (r && r.l === l) { r.n++; r.ms += f.ms; r.ids.push(f.id); r.pen ||= pen; } else RUNS.push({ l, n: 1, ms: f.ms, i: S.fix.indexOf(f), ids: [f.id], pen });
+  });
+  $("seqCount").textContent = RUNS.length ? `${RUNS.length} runs` : "";
+  $("seq").innerHTML = RUNS.map((r, k) => (k ? '<span class="arr">→</span>' : "") +
+    `<span class="run" data-k="${k}" title="fixations ${esc(r.ids[0])}–${esc(r.ids[r.ids.length - 1])}, starts ${S.fix[r.i].s.toFixed(2)} s">` +
+    `<span class="swatch" style="background:${labCol(r.l)}"></span>${esc(r.l || "unlabelled")} ×${r.n}${r.pen ? ' <span class="pen" title="during drawing">✎</span>' : ""} <span class="small">${(r.ms / 1000).toFixed(1)} s</span></span>`).join("");
+  $("seq").querySelectorAll(".run").forEach(e => { e.onclick = () => select(RUNS[+e.dataset.k].i, true); });
+  markRun();
+}
+function markRun() {
+  const id = S.sel >= 0 ? S.fix[S.sel].id : null;
+  $("seq").querySelectorAll(".run").forEach(e => e.classList.toggle("sel", id !== null && RUNS[+e.dataset.k].ids.includes(id)));
+}
+function copySequence() {
+  const t = RUNS.map(r => `${r.l || "unlabelled"} x${r.n}`).join(" -> ");
+  navigator.clipboard.writeText(t).then(() => { $("bSeqCopy").textContent = "Copied"; setTimeout(() => { $("bSeqCopy").textContent = "Copy sequence"; }, 1200); },
+    () => prompt("Copy:", t));
+}
+function scrollRow() {
+  markRun();
+  document.querySelectorAll("#rows tr").forEach(r => r.classList.toggle("sel", +r.dataset.i === S.sel));
+  const r = document.querySelector(`#rows tr[data-i="${S.sel}"]`), box = document.querySelector(".tablewrap");
+  if (r && box) {  // scroll the table box only, never the page
+    const head = 26, top = r.offsetTop - head, bottom = r.offsetTop + r.offsetHeight;
+    if (top < box.scrollTop) box.scrollTop = top;
+    else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
+  }
+}
+function renderLabelButtons() {
+  const el = $("labelBtns"); el.innerHTML = "";
+  S.labelSet.forEach((l, k) => {
+    const b = document.createElement("button"); b.innerHTML = `<span class="swatch" style="background:${colIdx(k)}"></span>${l}${k < 9 ? ` <kbd>${k + 1}</kbd>` : ""}`;
+    b.onclick = () => setLabel(k); el.appendChild(b);
+  });
+  $("labelSet").value = S.labelSet.join(", ");
+}
+
+// ---------- export / import ----------
+function exportLabels() {
+  const head = ["id", "start_s", "end_s", "duration_ms", "video_start_s", "x", "y", "gap_ms", "displacement_px", "gaze_path_px", "large_movement", "label", "memo"];
+  const lines = [head.join(",")].concat(S.fix.map(f => [f.id, f.s.toFixed(4), f.e.toFixed(4), f.ms.toFixed(1), f.vs.toFixed(4), f.x, f.y,
+    isFinite(f.gap) ? (f.gap * 1000).toFixed(0) : "", isFinite(f.disp) ? f.disp.toFixed(1) : "", isFinite(f.path) ? f.path.toFixed(1) : "",
+    isBig(f), label(f) || "", S.notes[f.id] || ""].map(csvCell).join(",")));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/csv" }));
+  a.download = (S.videoName || "fixations").replace(/\.[^.]+$/, "") + "_labels.csv"; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function importLabels(rows) {
+  let n = 0;
+  rows.forEach(r => { if (r.label) { S.labels[String(r.id)] = r.label; n++; } const m = r.memo ?? r.note; if (m) S.notes[String(r.id)] = m;
+    if (r.label && !S.labelSet.includes(r.label)) S.labelSet.push(r.label); });
+  store.set(LABELSET_KEY, S.labelSet); saveLabels(); renderLabelButtons(); table(); update();
+  alert(`Imported ${n} labels.`);
+}
+
+// ---------- events ----------
+const drop = $("drop");
+$("files").onchange = e => handleFiles([...e.target.files]);
+["dragenter", "dragover"].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+document.addEventListener("drop", e => handleFiles([...e.dataTransfer.files]));
+$("bPrev").onclick = () => step(-1); $("bNext").onclick = () => step(1);
+$("bPlay").onclick = () => video.paused ? video.play() : video.pause();
+$("bGap").onclick = playMovement; $("bUnl").onclick = nextUnlabelled;
+$("speed").onchange = e => { video.playbackRate = +e.target.value; };
+$("filter").onchange = table;
+$("sumChart").onchange = summary;
+$("trSkip").checked = store.get("fixstep:trSkip", false);
+$("trSkip").onchange = e => { store.set("fixstep:trSkip", e.target.checked); transitions(); };
+$("bSeqCopy").onclick = copySequence;
+$("bSumCsv").onclick = exportSummary; $("bTrCsv").onclick = exportMatrix;
+$("annPad").value = S.annPad;
+$("annPad").onchange = e => { S.annPad = Math.max(0, +e.target.value || 0); store.set("fixstep:annPad", S.annPad); table(); update(); };
+$("bExport").onclick = exportLabels;
+$("bImport").onclick = () => $("importFile").click();
+$("importFile").onchange = async e => { const f = e.target.files[0]; if (f) importLabels(parseCSV(await f.text())); };
+$("labelSet").onchange = e => { S.labelSet = e.target.value.split(",").map(s => s.trim()).filter(Boolean); store.set(LABELSET_KEY, S.labelSet); renderLabelButtons(); table(); update(); };
+$("bLabelReset").onclick = () => { S.labelSet = [...DEFAULT_LABELS]; store.set(LABELSET_KEY, S.labelSet); renderLabelButtons(); table(); update(); };
+$("moveThr").value = S.moveThr;
+$("moveThr").onchange = e => { S.moveThr = +e.target.value; store.set("fixstep:moveThr", S.moveThr); table(); update(); };
+$("chartAt").onchange = e => { S.manualAt = +e.target.value; build(); };
+let memoId = null;  // the fixation the memo box is editing, fixed while it has focus
+$("note").onfocus = () => { video.pause(); memoId = S.sel >= 0 ? S.fix[S.sel].id : null; };
+$("note").onblur = () => { memoId = null; };
+function saveMemo() {
+  const id = memoId ?? (S.sel >= 0 ? S.fix[S.sel].id : null); if (id === null) return; const v = $("note").value;
+  if (v.trim()) S.notes[id] = v; else delete S.notes[id];
+  saveLabels(); $("memoSaved").textContent = v.trim() ? "· saved" : "";
+}
+$("note").oninput = saveMemo;
+$("note").onchange = () => { saveMemo(); table(); };
+$("note").onkeydown = e => {
+  if (e.key === "Escape") { e.preventDefault(); saveMemo(); table(); e.target.blur(); }
+  else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveMemo(); e.target.blur(); step(1); }
+};
+$("advance").checked = store.get("fixstep:advance", false);
+$("advance").onchange = e => store.set("fixstep:advance", e.target.checked);
+
+function scrubber(c, detail) {
+  let down = false;
+  const go = e => {
+    const r = c.getBoundingClientRect(), u = (e.clientX - r.left) / r.width;
+    const t = detail ? video.currentTime - 5 + u * 10 : u * (video.duration || 0);
+    video.pause(); seek(t); const k = fixAt(t); if (k >= 0) { S.sel = k; if (document.activeElement !== $("note")) $("note").value = S.notes[S.fix[k].id] || ""; scrollRow(); }
+  };
+  c.onpointerdown = e => { down = true; c.setPointerCapture(e.pointerId); go(e); };
+  c.onpointermove = e => { if (down && !detail) go(e); };
+  c.onpointerup = () => { down = false; };
+}
+scrubber($("overview"), false); scrubber($("detail"), true);
+
+document.addEventListener("keydown", e => {
+  if (e.target.matches("input[type=text], input[type=number], select, textarea")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    e.preventDefault(); const d = e.key === "ArrowRight" ? 1 : -1;
+    if (e.shiftKey) { video.pause(); seek(video.currentTime + d / FPS); } else step(d);
+  } else if (e.key === " ") { e.preventDefault(); video.paused ? video.play() : video.pause(); }
+  else if (e.key === "g" || e.key === "G") playMovement();
+  else if (e.key === "u" || e.key === "U") nextUnlabelled();
+  else if ("nNmM".includes(e.key)) { e.preventDefault(); $("note").focus(); }
+  else if (e.key === "0") setLabel(-1);
+  else if (/^[1-9]$/.test(e.key) && +e.key <= S.labelSet.length) setLabel(+e.key - 1);
+});
+
+function tick() {
+  if (stopAt !== null && video.currentTime >= stopAt) { video.pause(); stopAt = null; }
+  if (!video.paused) { const k = fixAt(video.currentTime); if (k >= 0 && k !== S.sel) { S.sel = k; if (document.activeElement !== $("note")) $("note").value = S.notes[S.fix[k].id] || ""; scrollRow(); } }
+  update(); requestAnimationFrame(tick);
+}
+video.onpause = () => { stopAt = null; };
+video.onloadedmetadata = () => update();
+window.onresize = update;
+renderLabelButtons(); chips(); requestAnimationFrame(tick);
+</script>
+</body>
+</html>

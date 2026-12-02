@@ -24,8 +24,6 @@ RISE_SAMPLES = 2  # ~16 ms at 124 Hz
 HOLD_S = 0.15  # injected step returns after this long so injections don't accumulate
 
 
-
-
 def detect_onsets(grid, x, y, dt, threshold_factor):
     """Onset timestamps (s) of events found by pymovements' microsaccade detector."""
     return detect_saccades(grid, x, y, dt, threshold_factor).onset.to_numpy()

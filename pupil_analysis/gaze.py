@@ -56,3 +56,26 @@ def correct_gaze(df: pd.DataFrame, offsets: pd.DataFrame, t_col: str = "timestam
     out["x"] = df.x - np.interp(t, offsets.t, offsets.dx)
     out["y"] = df.y - np.interp(t, offsets.t, offsets.dy)
     return out
+
+
+def smooth_gaze(df: pd.DataFrame, t0: float, t1: float, min_conf: float, grid_hz: float,
+                median_s: float) -> pd.DataFrame:  # fmt: skip
+    """Recorded gaze over [t0, t1): samples below `min_conf` dropped, the rest averaged per bin of a `grid_hz` grid,
+    then a centred running median over `median_s` (0 = none). Bins without samples are dropped (not filled).
+
+    Returns `timestamp` (bin centre), `x`, `y`, `confidence` (mean of the samples in the bin), `n` (samples).
+    The eye models are not separated: a bin mixes whatever samples the recorded stream has in it.
+    """
+    use = df[(df.confidence >= min_conf) & (df.timestamp >= t0) & (df.timestamp < t1)]
+    dt = 1 / grid_hz
+    n_bins = int(np.ceil((t1 - t0) / dt))
+    b = ((use.timestamp - t0) // dt).astype(int)
+    per = use.assign(bin=b).groupby("bin")[["x", "y", "confidence"]].mean().assign(n=use.groupby(b).size())
+    g = per.reindex(range(n_bins))
+    has = g.x.notna()
+    if median_s > 0:
+        w = max(1, round(median_s * grid_hz))
+        for c in ("x", "y"):
+            g[c] = g[c].rolling(w, center=True, min_periods=1).median()
+    g.insert(0, "timestamp", t0 + (np.arange(n_bins) + 0.5) * dt)
+    return g[has.to_numpy()].reset_index(drop=True)

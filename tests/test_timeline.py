@@ -125,6 +125,32 @@ def test_tlx_slide_is_an_event_with_its_scores_and_task():
     assert ev[ev.event == "validation"].block.tolist() == ["area"]  # TLX does not start a block
 
 
+def provenance(*picks):
+    """A reVISit provenance graph in which the answer field was set at each (ms after T0, value)."""
+    nodes = {"root": {"event": "Root", "createdOn": T0, "state": {"type": "checkpoint", "val": {}}}}
+    nodes["init"] = {"createdOn": T0 + 1, "state": {"type": "patch", "val": [
+        {"op": "replace", "path": "/form", "value": {"answer": "", "drawing": []}}]}}  # fmt: skip
+    nodes["stroke"] = {"createdOn": T0 + 2, "state": {"type": "patch", "val": [
+        {"op": "add", "path": "/form/drawing/markTimes/x", "value": {}}]}}  # fmt: skip
+    for i, (t, v) in enumerate(picks):
+        nodes[f"p{i}"] = {"createdOn": T0 + t, "state": {"type": "patch", "val": [
+            {"op": "replace", "path": "/form/answer", "value": v}]}}  # fmt: skip
+    return {"sidebar": {"nodes": nodes}}
+
+
+def test_answer_selections_from_provenance_graph():
+    graph = answer("graph-area-trends_2", "graph-area-trends", 6100, 16100, {"answer": "Rising"}, correct="Rising")
+    graph["provenanceGraph"] = provenance((12000, "Rising"), (9000, "Falling"))  # stored out of order
+    ev = study_events([*ANSWERS[:2], graph])
+    sel = ev[ev.event == "answer_select"]
+    assert sel.start_ms.tolist() == [T0 + 9000, T0 + 12000]  # sorted, the empty initial value ignored
+    assert (sel.start_ms == sel.end_ms).all()
+    assert sel.answer.tolist() == ["Falling", "Rising"]
+    assert sel.select_n.tolist() == [1, 2]
+    assert sel.is_correct.tolist() == [False, True]
+    assert (sel.task == "trends").all()
+
+
 def test_studies_without_tlx_get_no_tlx_rows():
     assert "tlx" not in study_events(ANSWERS).event.tolist()
 
