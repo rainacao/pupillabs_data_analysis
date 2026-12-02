@@ -2,7 +2,7 @@
 
     uv run python scripts/task_lhipa.py recordings/p2 recordings/p3 recordings/p4 recordings/p5 recordings/p6
     uv run --with nbformat python scripts/make_lhipa_notebook.py
-    uv run --with nbconvert --with nbformat jupyter nbconvert --to notebook --execute --inplace lhipa_results.ipynb
+    uv run --with nbconvert --with nbformat jupyter nbconvert --to notebook --execute --inplace notebooks/lhipa_results.ipynb
 """
 
 import nbformat as nbf
@@ -304,5 +304,5 @@ display(Markdown("\\n".join(lines)))"""),
 ]
 
 nb = nbf.v4.new_notebook(cells=cells, metadata={"kernelspec": {"name": "python3", "display_name": "Python 3"}})
-nbf.write(nb, "lhipa_results.ipynb")
-print("wrote lhipa_results.ipynb")
+nbf.write(nb, "notebooks/lhipa_results.ipynb")
+print("wrote notebooks/lhipa_results.ipynb")

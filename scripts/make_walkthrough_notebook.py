@@ -2,7 +2,7 @@
 
     uv run --with nbformat python scripts/make_walkthrough_notebook.py
     uv run --with nbconvert --with nbformat jupyter nbconvert --to notebook --execute --inplace \\
-        --ExecutePreprocessor.timeout=600 gaze_processing_walkthrough.ipynb
+        --ExecutePreprocessor.timeout=600 notebooks/gaze_processing_walkthrough.ipynb
 """
 
 import nbformat as nbf
@@ -59,7 +59,7 @@ pd.set_option("display.max_columns", 30)
 def show(*objs):
     \"\"\"Display the source code of functions / modules exactly as the videos run them.\"\"\"
     for o in objs:
-        display(Markdown(f"**`{o.__module__}.{o.__qualname__}`** — `{inspect.getsourcefile(o)}`"))
+        display(Markdown(f"**`{o.__module__}.{o.__qualname__}`** — `{os.path.relpath(inspect.getsourcefile(o))}`"))
         display(Code(inspect.getsource(o), language="python"))
 """))
 
@@ -371,5 +371,5 @@ first
 """))
 
 nb = nbf.v4.new_notebook(cells=cells, metadata={"kernelspec": {"name": "python3", "display_name": "Python 3"}})
-nbf.write(nb, "gaze_processing_walkthrough.ipynb")
-print("wrote gaze_processing_walkthrough.ipynb")
+nbf.write(nb, "notebooks/gaze_processing_walkthrough.ipynb")
+print("wrote notebooks/gaze_processing_walkthrough.ipynb")

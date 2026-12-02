@@ -260,7 +260,7 @@ Measure: the **2D** diameter (pupil-ellipse major axis, eye-camera px) is primar
 
 ### Pupil dilation measure (study definition, 2026-11-27)
 
-The measure used in the analysis (`task_comparison.ipynb`). The study team's wording:
+The measure used in the analysis (`notebooks/task_comparison.ipynb`). The study team's wording:
 
 > We used the average of the two eyes in order to reduce noise. In cases where we had pupil size information for
 > just one eye, we used that alone. For each task, we used the five seconds pre-task resting period to extract an
@@ -338,7 +338,7 @@ Interpretation caveats:
   Task-to-task comparisons within a participant (same screen brightness) are meaningful; the sign of the change
   from baseline is not a cognitive-load measure on its own.
 
-### Pupil walkthrough notebook (`pupil_processing_walkthrough.ipynb`)
+### Pupil walkthrough notebook (`notebooks/pupil_processing_walkthrough.ipynb`)
 
 Steps through one participant's pupil data, from the raw samples to `<pid>_pupil_dilation.csv`, with the same
 functions as the script, and shows each function's source. Set `PID`, `BLOCK`, `TASK` (the study's own task name)
@@ -356,7 +356,7 @@ in the first cell.
 - **Running it:** about 12 s per participant. Headless:
   `uv run --with nbclient --with nbformat python -c "..."` with `nbclient.NotebookClient`.
 
-### Task comparison notebook (`task_comparison.ipynb`)
+### Task comparison notebook (`notebooks/task_comparison.ipynb`)
 
 Compares chart types × tasks for each participant (p2–p6). It reads the trials tables and the pupil dilation CSVs
 through `summary_figures.load`, and uses its palette.
@@ -377,14 +377,14 @@ through `summary_figures.load`, and uses its palette.
   - Pupil is recomputed in the notebook for all 15 tasks (`task_windows(drop=set())`, same settings). The 65 values
     also in the saved CSVs are asserted equal.
 
-### LHIPA (`pupil_analysis/lhipa.py`, `scripts/task_lhipa.py`, `lhipa_results.ipynb`; added 2026-11-28)
+### LHIPA (`pupil_analysis/lhipa.py`, `scripts/task_lhipa.py`, `notebooks/lhipa_results.ipynb`; added 2026-11-28)
 
 Low/High Index of Pupillary Activity (Duchowski, Krejtz, Gehrer, Bafna & Bækgaard, CHI 2020). Exploratory: the study's
 pupil measure is still peak dilation (above). Lower LHIPA = more load.
 
     uv run python scripts/task_lhipa.py recordings/p2 recordings/p3 recordings/p4 recordings/p5 recordings/p6
     uv run --with nbformat python scripts/make_lhipa_notebook.py
-    uv run --with nbconvert --with nbformat jupyter nbconvert --to notebook --execute --inplace lhipa_results.ipynb
+    uv run --with nbconvert --with nbformat jupyter nbconvert --to notebook --execute --inplace notebooks/lhipa_results.ipynb
 
 **Algorithm:** `lhipa_count` is the paper's Listing 1, and `modmax` is the IPA paper's (CHI 2018) Listing 2.
 `tests/test_lhipa.py` checks both against verbatim copies of the listings.
@@ -999,7 +999,7 @@ All shifts are measured from the data. Only the parameters behind the measuremen
   They are the size of the gap between the plot and the Next button: in those tasks the last fixation was most
   likely on the chart, and the offset moves the whole task's gaze by that much.
 
-## TLX by task order (`tlx_order.ipynb`)
+## TLX by task order (`notebooks/tlx_order.ipynb`)
 
 Checks whether NASA-TLX ratings drift over the 15 trials. Block order and within-block task order differ per
 participant (`block_index`, `trial` in `<pid>_trials.csv`), but position is partly confounded with chart (stacked area
